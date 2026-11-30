@@ -9,3 +9,4 @@ To run them, please refer to each README.md.
 - [static_file_server](static_file_server/)
 - [http_client](http_client/) - HTTP GET to google.com via DNS
 - [ai_agent](ai_agent/) - A simple AI agent
+- [sqlite_server](sqlite_server/) - SQL over HTTP on an in-memory SQLite database
