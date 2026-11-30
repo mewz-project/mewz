@@ -65,7 +65,9 @@ const VirtioNet = struct {
     const Self = @This();
 
     fn new(virtio: common.Virtio(VirtioNetDeviceConfig)) Self {
-        const mac_addr = @as(*[6]u8, @ptrCast(@volatileCast(&virtio.transport.device_config.mac))).*;
+        const cfg_mac = @as(*volatile [6]u8, @ptrCast(&virtio.transport.device_config.mac));
+        var mac_addr: [6]u8 = undefined;
+        for (0..6) |i| mac_addr[i] = cfg_mac[i];
         log.info.printf("mac: {x}:{x}:{x}:{x}:{x}:{x}\n", .{ mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5] });
 
         var self = Self{
