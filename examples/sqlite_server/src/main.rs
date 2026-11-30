@@ -15,18 +15,20 @@ SQLite on Mewz (in-memory database)
   POST /query   one SQL statement in the body; rows or the number of changed rows as JSON
   POST /exec    several SQL statements in the body, run as a batch
 
-  curl -d 'SELECT * FROM unikernels' localhost:1234/query
+  curl -d 'SELECT * FROM llm_models' localhost:1234/query
 ";
 
 const SEED: &str = "
-CREATE TABLE unikernels (name TEXT PRIMARY KEY, language TEXT, first_release INTEGER);
-INSERT INTO unikernels VALUES
-  ('Mewz', 'Zig', 2023),
-  ('Unikraft', 'C', 2017),
-  ('OSv', 'C++', 2013),
-  ('MirageOS', 'OCaml', 2013),
-  ('IncludeOS', 'C++', 2015),
-  ('Hermit', 'Rust', 2016);
+CREATE TABLE llm_models (name TEXT PRIMARY KEY, developer TEXT, release_year INTEGER);
+INSERT INTO llm_models VALUES
+  ('GPT-3', 'OpenAI', 2020),
+  ('GPT-4', 'OpenAI', 2023),
+  ('Llama 2', 'Meta', 2023),
+  ('Llama 3', 'Meta', 2024),
+  ('Mistral 7B', 'Mistral AI', 2023),
+  ('Gemini 1.0', 'Google', 2023),
+  ('Claude 3', 'Anthropic', 2024),
+  ('DeepSeek-R1', 'DeepSeek', 2025);
 ";
 
 type Db = Arc<Mutex<Connection>>;

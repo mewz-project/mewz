@@ -1,7 +1,7 @@
 # sqlite_server
 
 An HTTP server that runs SQL against an in-memory [SQLite](https://sqlite.org) database
-(rusqlite with the bundled SQLite). The database starts with a table `unikernels`.
+(rusqlite with the bundled SQLite). The database starts with a table `llm_models`.
 
 - `POST /query`: runs one SQL statement from the request body and returns the rows, or the
   number of changed rows, as JSON
@@ -40,8 +40,8 @@ zig build -Dapp-obj=examples/sqlite_server/wasm.o run
 You can access the server at `localhost:1234`.
 
 ```sh
-curl -d 'SELECT * FROM unikernels' localhost:1234/query
-curl -d "INSERT INTO unikernels VALUES ('Nanos', 'C', 2018)" localhost:1234/query
-curl -d 'SELECT language, count(*) FROM unikernels GROUP BY language' localhost:1234/query
+curl -d 'SELECT * FROM llm_models' localhost:1234/query
+curl -d "INSERT INTO llm_models VALUES ('Qwen2', 'Alibaba', 2024)" localhost:1234/query
+curl -d 'SELECT developer, count(*) FROM llm_models GROUP BY developer' localhost:1234/query
 curl -d 'CREATE TABLE t(x); INSERT INTO t VALUES (1), (2);' localhost:1234/exec
 ```
