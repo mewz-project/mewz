@@ -46,7 +46,9 @@ fn to_json(v: ValueRef) -> Value {
 fn query(conn: &Connection, sql: &str) -> rusqlite::Result<Value> {
     let mut stmt = conn.prepare(sql)?;
     if stmt.column_count() == 0 {
-        let changes = stmt.execute([])?;
+        let before = conn.total_changes();
+        stmt.execute([])?;
+        let changes = conn.total_changes() - before;
         return Ok(json!({ "changes": changes }));
     }
     let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
