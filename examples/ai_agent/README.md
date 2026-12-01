@@ -7,6 +7,7 @@ The agent exposes an HTTP API, calls OpenAI's Chat Completions API, and uses sim
 - `calculator` - evaluate basic arithmetic expressions
 - `get_time` - return the current UTC time
 - `read_file` - read a file from the bundled read-only filesystem
+- `web_search` - search the web with the [Tavily](https://tavily.com) Search API
 - `echo` - echo the input task
 
 ## How to run on Mewz
@@ -27,12 +28,12 @@ Then, convert it into a native object file with Wasker.
 wasker target/wasm32-wasip1/release/ai_agent.wasm
 ```
 
-Now you can run it on Mewz. Use `-Ddir` to bundle demo files for the `read_file` tool, and pass your OpenAI API key as a command-line argument:
+Now you can run it on Mewz. Use `-Ddir` to bundle demo files for the `read_file` tool, and pass your OpenAI API key, and optionally a Tavily API key for `web_search`, as command-line arguments:
 
 ```sh
 cd ../..
 zig build -Dapp-obj=examples/ai_agent/wasm.o -Ddir=examples/ai_agent/files \
-  -Dargs="ai_agent --api-key $OPENAI_API_KEY" run
+  -Dargs="ai_agent --api-key $OPENAI_API_KEY --search-api-key $TAVILY_API_KEY" run
 ```
 
 You can access the agent at `localhost:1234`.
@@ -60,6 +61,11 @@ curl -X POST localhost:1234/agent \
 curl -X POST localhost:1234/agent \
   -H 'content-type: application/json' \
   -d '{"task":"Read the README"}'
+
+# Web search (needs --search-api-key)
+curl -X POST localhost:1234/agent \
+  -H 'content-type: application/json' \
+  -d '{"task":"Search the web for the latest Zig release"}'
 ```
 
 > [!NOTE]
@@ -84,3 +90,5 @@ ai_agent --api-key sk-...
 ```
 
 If `--api-key` is omitted, the agent falls back to the `OPENAI_API_KEY` environment variable. On Mewz, prefer passing the key through `-Dargs` as shown above.
+
+The `web_search` tool uses a Tavily API key, passed with `--search-api-key` or the `TAVILY_API_KEY` environment variable. Without it, the agent does not offer `web_search` to the model, and the other tools work as before.

@@ -13,6 +13,7 @@ directly without calling any more tools.";
 pub struct OpenAiClient {
     api_key: String,
     http: reqwest::Client,
+    web_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +59,7 @@ pub struct ToolInvocation {
 }
 
 impl OpenAiClient {
-    pub fn new(api_key: &str) -> Result<Self, String> {
+    pub fn new(api_key: &str, web_search: bool) -> Result<Self, String> {
         if api_key.trim().is_empty() {
             return Err("OpenAI API key must not be empty".to_string());
         }
@@ -70,6 +71,7 @@ impl OpenAiClient {
         Ok(Self {
             api_key: api_key.to_string(),
             http,
+            web_search,
         })
     }
 
@@ -96,7 +98,7 @@ impl OpenAiClient {
         let body = serde_json::json!({
             "model": MODEL,
             "messages": messages,
-            "tools": tool_definitions(),
+            "tools": tool_definitions(self.web_search),
         });
 
         let response = self
@@ -163,9 +165,9 @@ pub enum StepOutcome {
     Answer(String),
 }
 
-fn tool_definitions() -> Value {
-    serde_json::json!([
-        {
+fn tool_definitions(web_search: bool) -> Vec<Value> {
+    let mut tools = vec![
+        serde_json::json!({
             "type": "function",
             "function": {
                 "name": "calculator",
@@ -181,8 +183,8 @@ fn tool_definitions() -> Value {
                     "required": ["expression"]
                 }
             }
-        },
-        {
+        }),
+        serde_json::json!({
             "type": "function",
             "function": {
                 "name": "get_time",
@@ -192,8 +194,8 @@ fn tool_definitions() -> Value {
                     "properties": {}
                 }
             }
-        },
-        {
+        }),
+        serde_json::json!({
             "type": "function",
             "function": {
                 "name": "read_file",
@@ -209,8 +211,8 @@ fn tool_definitions() -> Value {
                     "required": ["path"]
                 }
             }
-        },
-        {
+        }),
+        serde_json::json!({
             "type": "function",
             "function": {
                 "name": "echo",
@@ -226,8 +228,28 @@ fn tool_definitions() -> Value {
                     "required": ["text"]
                 }
             }
-        }
-    ])
+        }),
+    ];
+    if web_search {
+        tools.push(serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web and return the top results with their title, URL and a snippet.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search query"
+                        }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }));
+    }
+    tools
 }
 
 fn parse_tool_invocation(
@@ -274,6 +296,13 @@ fn parse_tool_args(name: &str, raw_args: &str) -> Result<String, String> {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .ok_or_else(|| format!("read_file requires a non-empty `path`")),
+        "web_search" => parsed
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| format!("web_search requires a non-empty `query`")),
         "echo" => parsed
             .get("text")
             .and_then(Value::as_str)

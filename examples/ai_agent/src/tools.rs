@@ -1,10 +1,18 @@
 use std::fs;
 
-pub fn execute(name: &str, args: &str) -> Result<String, String> {
+const TAVILY_SEARCH_URL: &str = "https://api.tavily.com/search";
+const SEARCH_MAX_RESULTS: u32 = 5;
+
+pub async fn execute(
+    name: &str,
+    args: &str,
+    search_api_key: Option<&str>,
+) -> Result<String, String> {
     match name {
         "calculator" => calculator(args),
         "get_time" => Ok(get_time()),
         "read_file" => read_file(args),
+        "web_search" => web_search(args, search_api_key).await,
         "echo" => Ok(if args.is_empty() {
             "(empty)".to_string()
         } else {
@@ -12,6 +20,59 @@ pub fn execute(name: &str, args: &str) -> Result<String, String> {
         }),
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SearchResponse {
+    results: Vec<SearchResult>,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchResult {
+    title: String,
+    url: String,
+    content: String,
+}
+
+async fn web_search(query: &str, api_key: Option<&str>) -> Result<String, String> {
+    let api_key =
+        api_key.ok_or_else(|| "web search is not configured: pass --search-api-key".to_string())?;
+
+    let response = reqwest::Client::new()
+        .post(TAVILY_SEARCH_URL)
+        .bearer_auth(api_key)
+        .json(&serde_json::json!({
+            "query": query,
+            "max_results": SEARCH_MAX_RESULTS,
+        }))
+        .send()
+        .await
+        .map_err(|err| format!("search request failed: {err}"))?;
+
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|err| format!("failed to read search response: {err}"))?;
+
+    if !status.is_success() {
+        return Err(format!("search API error ({status}): {body}"));
+    }
+
+    let parsed: SearchResponse = serde_json::from_str(&body)
+        .map_err(|err| format!("failed to parse search response: {err}: {body}"))?;
+
+    if parsed.results.is_empty() {
+        return Ok("no results".to_string());
+    }
+
+    Ok(parsed
+        .results
+        .iter()
+        .enumerate()
+        .map(|(i, r)| format!("[{}] {}\n{}\n{}", i + 1, r.title, r.url, r.content))
+        .collect::<Vec<_>>()
+        .join("\n\n"))
 }
 
 fn calculator(expr: &str) -> Result<String, String> {
