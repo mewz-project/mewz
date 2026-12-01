@@ -442,6 +442,46 @@ pub export fn sched_yield() callconv(.c) WasiError {
     return WasiError.SUCCESS;
 }
 
+pub export fn fd_sync(fd: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI fd_sync (not supported): {d}\n", .{fd});
+    return WasiError.NOSYS;
+}
+
+pub export fn fd_filestat_set_size(fd: i32, size: i64) callconv(.c) WasiError {
+    log.debug.printf("WASI fd_filestat_set_size (not supported): {d} {d}\n", .{ fd, size });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_create_directory(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_create_directory (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_remove_directory(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_remove_directory (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_unlink_file(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_unlink_file (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_filestat_get(fd: i32, flags: i32, path_addr: i32, path_len: i32, filestat_addr: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_filestat_get (not supported): {d} {d} {d} {d} {d}\n", .{ fd, flags, path_addr, path_len, filestat_addr });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_filestat_set_times(fd: i32, flags: i32, path_addr: i32, path_len: i32, atim: i64, mtim: i64, fst_flags: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_filestat_set_times (not supported): {d} {d} {d} {d} {d} {d} {d}\n", .{ fd, flags, path_addr, path_len, atim, mtim, fst_flags });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_readlink(fd: i32, path_addr: i32, path_len: i32, buf_addr: i32, buf_len: i32, bufused_addr: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_readlink (not supported): {d} {d} {d} {d} {d} {d}\n", .{ fd, path_addr, path_len, buf_addr, buf_len, bufused_addr });
+    return WasiError.NOSYS;
+}
+
 pub export fn sock_open(
     family: AddressFamily,
     typ: SocketType,
