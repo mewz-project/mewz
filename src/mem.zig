@@ -16,8 +16,8 @@ pub const BLOCK_SIZE = 65536; // 64KiB
 pub const PAGE_SIZE = 4096; // 4KiB
 const MIN_BOOTTIME_ALLOCATOR_SIZE = 10 * 1024 * 1024; // 10 MiB
 
-var free_blocks_internal: ?*FreeList = null;
-var free_blocks_lock = SpinLock(?*FreeList).new(&free_blocks_internal);
+var free_blocks_internal = FreeBlocks{};
+var free_blocks_lock = SpinLock(FreeBlocks).new(&free_blocks_internal);
 
 // This can be used only during the boot time.
 // This allocates memory in physical address.
@@ -26,6 +26,12 @@ var boottime_fba: ?FixedBufferAllocator = null;
 
 const FreeList = struct {
     next: ?*FreeList,
+};
+
+const FreeBlocks = struct {
+    list: ?*FreeList = null,
+    unused_next: usize = 0,
+    unused_end: usize = 0,
 };
 
 const PageMapEntry = bitpack struct(u64) {
@@ -219,7 +225,12 @@ pub fn init2() void {
     const length = boottime_fba.?.buffer.len - boottime_fba.?.end_index;
     const aligned_base = util.roundUp(usize, base, BLOCK_SIZE);
     const aligned_length = util.roundDown(usize, length, BLOCK_SIZE);
-    initRange(aligned_base, aligned_length);
+    {
+        const free_blocks = free_blocks_lock.acquire();
+        defer free_blocks_lock.release();
+        free_blocks.unused_next = aligned_base;
+        free_blocks.unused_end = aligned_base + aligned_length;
+    }
 
     boottime_allocator = null;
     boottime_fba = null;
@@ -230,9 +241,14 @@ pub fn allocBlock() usize {
     const free_blocks = free_blocks_lock.acquire();
     defer free_blocks_lock.release();
 
-    if (free_blocks.*) |block| {
-        free_blocks.* = block.next;
+    if (free_blocks.list) |block| {
+        free_blocks.list = block.next;
         return @intFromPtr(block);
+    }
+    if (free_blocks.unused_next < free_blocks.unused_end) {
+        const block = free_blocks.unused_next;
+        free_blocks.unused_next += BLOCK_SIZE;
+        return block;
     }
     @panic("out of memory");
 }
@@ -268,14 +284,12 @@ fn printSize() void {
     const free_blocks = free_blocks_lock.acquire();
     defer free_blocks_lock.release();
 
-    var current = free_blocks.*;
-    var count: u32 = 0;
-    var size: u32 = 0;
+    var current = free_blocks.list;
+    var count: usize = (free_blocks.unused_end - free_blocks.unused_next) / BLOCK_SIZE;
     while (current != null) : (current = current.?.next) {
-        size += BLOCK_SIZE;
         count += 1;
     }
-    log.info.printf("free memory: {x} bytes, {d} blocks\n", .{ size, count });
+    log.info.printf("free memory: {x} bytes, {d} blocks\n", .{ count * BLOCK_SIZE, count });
 }
 
 // base and length must be aligned to BLOCK_SIZE
@@ -299,7 +313,7 @@ fn initRange(base: usize, length: usize) void {
     while (current < base + length) : (current += BLOCK_SIZE) {
         // TODO: check if the address is already mapped
         const block = @as(*FreeList, @ptrFromInt(current));
-        block.next = free_blocks.*;
-        free_blocks.* = block;
+        block.next = free_blocks.list;
+        free_blocks.list = block;
     }
 }
