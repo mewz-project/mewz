@@ -99,6 +99,7 @@ impl OpenAiClient {
             "model": MODEL,
             "messages": messages,
             "tools": tool_definitions(self.web_search),
+            "parallel_tool_calls": false,
         });
 
         let response = self
