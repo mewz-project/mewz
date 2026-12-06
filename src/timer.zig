@@ -1,15 +1,10 @@
-const interrupt = @import("interrupt.zig");
 const lapic = @import("lapic.zig");
 const log = @import("log.zig");
 const param = @import("param.zig");
 const x64 = @import("x64.zig");
-const net = @import("drivers/virtio/net.zig");
-
 var boot_tsc: u64 = 0;
 var boot_epoch_ns: u64 = 0;
 var tsc_freq_hz: u64 = 0;
-
-pub const IRQ_TIMER = 0;
 
 const cmos_index_port: u16 = 0x70;
 const cmos_data_port: u16 = 0x71;
@@ -46,12 +41,10 @@ pub const Timer = struct {
     }
 };
 
-pub fn handleIrq(frame: *interrupt.InterruptFrame) void {
-    _ = frame;
-    net.flush();
-}
-
 fn calibrateTscFromLapicTimer() u64 {
+    lapic.startMaskedPeriodicTimer(1_000_000);
+    defer lapic.stopTimer();
+
     var last = lapic.lapic[LAPIC_TCCR];
     while (true) {
         const cur = lapic.lapic[LAPIC_TCCR];
@@ -84,8 +77,6 @@ pub fn init() void {
     const boot_unix_secs = readRtcUnixSeconds() orelse param.params.epoch orelse
         @panic("REALTIME unavailable: CMOS RTC read failed and no epoch= kernel parameter");
     boot_epoch_ns = boot_unix_secs * 1_000_000_000;
-
-    interrupt.registerIrq(IRQ_TIMER, handleIrq);
 }
 
 fn tscToNanoSeconds(tsc: u64) u64 {
