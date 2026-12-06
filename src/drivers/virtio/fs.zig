@@ -397,7 +397,7 @@ pub fn init() bool {
     };
 
     const virtio = common.Virtio(VirtioFsDeviceConfig)
-        .new(&pci_dev, (1 << 32), 2, mem.boottime_allocator.?) catch {
+        .new(&pci_dev, common.VIRTIO_F_VERSION_1, 0, 2, mem.boottime_allocator.?) catch {
         log.fatal.print("virtio-fs: virtio init failed\n");
         return false;
     };

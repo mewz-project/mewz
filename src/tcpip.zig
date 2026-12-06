@@ -6,12 +6,28 @@ const stream = @import("stream.zig");
 const sync = @import("sync.zig");
 const lwip = @import("lwip.zig");
 const net = @import("drivers/virtio/net.zig");
+const timer = @import("timer.zig");
 const util = @import("util.zig");
-const virito_net = @import("drivers/virtio/net.zig");
 const wasi = @import("wasi.zig");
 const types = @import("wasi/types.zig");
 
 const Stream = stream.Stream;
+
+fn waitForNetwork(waiter: *volatile sync.Waiter) void {
+    net.flush();
+    const interval_ns: u64 = 10_000_000;
+    var last_check_ns = timer.getMonotonicNanoSeconds();
+    while (@atomicLoad(bool, &waiter.waiting, .seq_cst)) {
+        const now = timer.getMonotonicNanoSeconds();
+        if (now -% last_check_ns >= interval_ns) {
+            last_check_ns = now;
+            lwip.acquire().sys_check_timeouts();
+            lwip.release();
+            net.flush();
+        }
+        asm volatile ("pause");
+    }
+}
 
 pub const IpAddr = extern struct {
     addr: u32,
@@ -102,6 +118,7 @@ pub const Socket = struct {
 
         if (self.isNonBlocking()) {
             self.buffer.release();
+            net.flush();
             return Error.Again;
         }
 
@@ -112,7 +129,7 @@ pub const Socket = struct {
         lwip.acquire().lwip_accept(pcb);
         lwip.release();
 
-        self.waiter.wait();
+        waitForNetwork(&self.waiter);
 
         return self.accept();
     }
@@ -133,12 +150,13 @@ pub const Socket = struct {
 
         if (self.isNonBlocking()) {
             self.buffer.release();
+            net.flush();
             return Stream.Error.Again;
         }
 
         self.waiter.setWait();
         self.buffer.release();
-        self.waiter.wait();
+        waitForNetwork(&self.waiter);
         return self.read(buffer);
     }
 
@@ -173,7 +191,7 @@ pub const Socket = struct {
         if (err != 0) {
             return Error.Failed;
         }
-        self.waiter.wait();
+        waitForNetwork(&self.waiter);
 
         return;
     }
@@ -195,6 +213,7 @@ pub const Socket = struct {
         if (err != 0) {
             return Error.Failed;
         }
+        net.flush();
 
         if (read_close) {
             self.is_read_shutdown = true;
@@ -223,6 +242,7 @@ pub const Socket = struct {
             }
 
             locked_lwip.lwip_unset_fd(@as(*anyopaque, @ptrFromInt(self.pcb_addr)));
+            net.flush();
         }
 
         self.waiter.waiting = false;
@@ -390,7 +410,7 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
     dns_waiter.setWait();
 
     lwip.release();
-    dns_waiter.wait();
+    waitForNetwork(@volatileCast(&dns_waiter));
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();
@@ -405,7 +425,8 @@ pub extern fn init(ip: u32, netmask: u32, gateway: u32, dns: u32, macaddr: *[6]u
 
 export fn transmit(addr: [*c]u8, size: u32) callconv(.c) void {
     const data = addr[0..size];
-    virito_net.virtio_net.transmit(data);
+    const dev = net.virtio_net orelse return;
+    dev.transmit(data);
 }
 
 export fn socketPush(fd: i32, ptr: [*]u8, len: usize) i32 {

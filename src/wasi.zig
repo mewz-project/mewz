@@ -16,6 +16,9 @@ const guest = @import("wasi/guest.zig");
 const args = @import("args.zig");
 const vfs = @import("vfs.zig");
 const x64 = @import("x64.zig");
+const param = @import("param.zig");
+const lapic = @import("lapic.zig");
+const net = @import("drivers/virtio/net.zig");
 
 const Stream = stream.Stream;
 const WasiError = types.WasiError;
@@ -432,12 +435,18 @@ pub export fn poll_oneoff(
 pub export fn proc_exit(status: i32) callconv(.c) void {
     log.debug.printf("WASI proc_exit: {d}\n", .{status});
 
+    if (param.params.isNetworkEnabled()) {
+        net.flush();
+    }
     x64.shutdown(@as(u16, @intCast(status)));
     unreachable;
 }
 
 pub export fn sched_yield() callconv(.c) WasiError {
     log.debug.printf("WASI sched_yield\n", .{});
+    if (param.params.isNetworkEnabled()) {
+        net.flush();
+    }
 
     return WasiError.SUCCESS;
 }
@@ -1004,6 +1013,19 @@ pub fn integrationTest() void {
     }
 
     if (!testHTTPClient()) {
+        return;
+    }
+
+    if (!testNonBlockingTxNoStall()) {
+        return;
+    }
+
+    if (!testPollOneoffTxNoStall()) {
+        return;
+    }
+
+    if (!lapic.isTimerMasked()) {
+        log.fatal.print("tickless: LAPIC timer interrupt is not masked\n");
         return;
     }
 
@@ -1798,5 +1820,170 @@ pub fn testHTTPClient() bool {
         return false;
     };
     log.info.printf("HTTP client send succeeded\n", .{});
+    return true;
+}
+
+fn openConnectedTestSocket(base: u32) ?i32 {
+    @setRuntimeSafety(false);
+    const fd_ptr = guest.ptrFromGuest(i32, base);
+    fd_ptr.* = -2;
+    if (sock_open(.INET4, .Stream, @intCast(base)) != .SUCCESS or fd_ptr.* < 0) {
+        return null;
+    }
+    const fd = fd_ptr.*;
+
+    const ip_addr_off = base + 16;
+    const ip = guest.bytesAt(ip_addr_off);
+    ip[0] = 1;
+    ip[1] = 1;
+    ip[2] = 1;
+    ip[3] = 1;
+
+    const ip_iovec = guest.ptrFromGuest(IoVec, base + 4);
+    ip_iovec.buf = ip_addr_off;
+    ip_iovec.buf_len = 4;
+    if (sock_connect(fd, @intCast(base + 4), 80) != .SUCCESS) {
+        _ = fd_close(fd);
+        return null;
+    }
+    return fd;
+}
+
+fn testNonBlockingTxNoStall() bool {
+    @setRuntimeSafety(false);
+
+    const base: u32 = 1536;
+    const fd = openConnectedTestSocket(base) orelse {
+        log.fatal.print("nonblocking tx no-stall: connect failed\n");
+        return false;
+    };
+    defer _ = fd_close(fd);
+
+    if (fd_fdstat_set_flags(fd, FdFlag.NonBlock.toInt()) != .SUCCESS) {
+        log.fatal.print("nonblocking tx no-stall: set nonblock failed\n");
+        return false;
+    }
+
+    const req = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+    const req_off = base + 64;
+    @memcpy(guest.bytesAt(req_off)[0..req.len], req);
+    const send_iovec = guest.ptrFromGuest(IoVec, base + 24);
+    send_iovec.buf = req_off;
+    send_iovec.buf_len = req.len;
+    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) {
+        log.fatal.print("nonblocking tx no-stall: sock_send failed\n");
+        return false;
+    }
+
+    const recv_off = base + 256;
+    const recv_iovec = guest.ptrFromGuest(IoVec, base + 40);
+    recv_iovec.buf = recv_off;
+    recv_iovec.buf_len = 256;
+
+    const deadline = timer.getMonotonicNanoSeconds() + 5_000_000_000;
+    while (true) {
+        const res = sock_recv(fd, base + 40, 1, 0, base + 48, base + 52);
+        if (res == .SUCCESS) {
+            const n = guest.ptrFromGuest(u32, base + 48).*;
+            const resp = guest.bytesAt(recv_off)[0..n];
+            if (n >= 5 and std.mem.eql(u8, resp[0..5], "HTTP/")) {
+                _ = sock_shutdown(fd, .BOTH);
+                return true;
+            }
+            log.fatal.printf("nonblocking tx no-stall: unexpected response len={d}\n", .{n});
+            return false;
+        }
+        if (res != .AGAIN) {
+            log.fatal.printf("nonblocking tx no-stall: sock_recv failed: {d}\n", .{@intFromEnum(res)});
+            return false;
+        }
+        if (timer.getMonotonicNanoSeconds() >= deadline) {
+            log.fatal.print("nonblocking tx no-stall: timed out waiting for response\n");
+            return false;
+        }
+        asm volatile ("pause");
+    }
+}
+
+fn testPollOneoffTxNoStall() bool {
+    @setRuntimeSafety(false);
+
+    const base: u32 = 2560;
+    const fd = openConnectedTestSocket(base) orelse {
+        log.fatal.print("poll_oneoff tx no-stall: connect failed\n");
+        return false;
+    };
+    defer _ = fd_close(fd);
+
+    const req = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
+    const req_off = base + 64;
+    @memcpy(guest.bytesAt(req_off)[0..req.len], req);
+    const send_iovec = guest.ptrFromGuest(IoVec, base + 24);
+    send_iovec.buf = req_off;
+    send_iovec.buf_len = req.len;
+    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) {
+        log.fatal.print("poll_oneoff tx no-stall: sock_send failed\n");
+        return false;
+    }
+
+    const subs_off = base + 256;
+    const events_off = base + 512;
+    const nevents_off = base + 768;
+    const subs = @as([*]types.Subscription, @ptrCast(@alignCast(guest.bytesAt(subs_off))))[0..2];
+    subs[0] = .{
+        .userdata = 1,
+        .content = .{
+            .tag = types.EventType.fd_read.toInt(),
+            .type = .{ .fd_read = .{ .fd = fd } },
+        },
+    };
+    subs[1] = .{
+        .userdata = 2,
+        .content = .{
+            .tag = types.EventType.clock.toInt(),
+            .type = .{ .clock = .{
+                .identifier = 1,
+                .timeout = 5_000_000_000,
+                .precision = 0,
+                .flags = 0,
+            } },
+        },
+    };
+
+    if (poll_oneoff(subs_off, events_off, 2, nevents_off) != .SUCCESS) {
+        log.fatal.print("poll_oneoff tx no-stall: poll_oneoff failed\n");
+        return false;
+    }
+
+    const nevents = guest.ptrFromGuest(i32, nevents_off).*;
+    const events = @as([*]types.Event, @ptrCast(@alignCast(guest.bytesAt(events_off))))[0..2];
+    var got_read = false;
+    var i: usize = 0;
+    while (i < @as(usize, @intCast(@max(nevents, 0)))) : (i += 1) {
+        if (events[i].userdata == 1 and events[i].err == 0) {
+            got_read = true;
+        }
+    }
+    if (!got_read) {
+        log.fatal.print("poll_oneoff tx no-stall: timed out before fd_read became ready\n");
+        return false;
+    }
+
+    const recv_off = base + 896;
+    const recv_iovec = guest.ptrFromGuest(IoVec, base + 40);
+    recv_iovec.buf = recv_off;
+    recv_iovec.buf_len = 256;
+    if (sock_recv(fd, base + 40, 1, 0, base + 48, base + 52) != .SUCCESS) {
+        log.fatal.print("poll_oneoff tx no-stall: sock_recv failed\n");
+        return false;
+    }
+    const n = guest.ptrFromGuest(u32, base + 48).*;
+    const resp = guest.bytesAt(recv_off)[0..n];
+    if (n < 5 or !std.mem.eql(u8, resp[0..5], "HTTP/")) {
+        log.fatal.printf("poll_oneoff tx no-stall: unexpected response len={d}\n", .{n});
+        return false;
+    }
+
+    _ = sock_shutdown(fd, .BOTH);
     return true;
 }
