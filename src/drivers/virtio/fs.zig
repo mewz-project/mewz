@@ -26,7 +26,9 @@ const VirtioFs = struct {
     const Self = @This();
 
     fn new(virtio: common.Virtio(VirtioFsDeviceConfig)) Self {
-        const tag = @as(*[36]u8, @ptrCast(@volatileCast(&virtio.transport.device_config.tag))).*;
+        const cfg_tag = &virtio.transport.device_config.tag;
+        var tag: [36]u8 = undefined;
+        for (0..tag.len) |i| tag[i] = cfg_tag[i];
 
         var tag_len: usize = 0;
         for (tag) |c| {
