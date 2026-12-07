@@ -1087,7 +1087,7 @@ fn testReadfile() bool {
 fn testArgs() bool {
     @setRuntimeSafety(false);
 
-    args.init("ip=10.0.2.15/24 gateway=10.0.2.2 -- myprog arg1 arg2");
+    args.init("ip=10.0.2.15/24 gateway=10.0.2.2 -- myprog \"arg 1\" arg2");
 
     const argc_addr = 2048;
     const argv_buf_size_addr = 2052;
@@ -1103,9 +1103,9 @@ fn testArgs() bool {
         log.fatal.printf("args_sizes_get: expected argc=3, got {d}\n", .{argc_val});
         return false;
     }
-    // "myprog\0arg1\0arg2\0" = 7 + 5 + 5 = 17
-    if (argv_buf_size != 17) {
-        log.fatal.printf("args_sizes_get: expected argv_buf_size=17, got {d}\n", .{argv_buf_size});
+    // "myprog\0arg 1\0arg2\0" = 7 + 6 + 5 = 18
+    if (argv_buf_size != 18) {
+        log.fatal.printf("args_sizes_get: expected argv_buf_size=18, got {d}\n", .{argv_buf_size});
         return false;
     }
 
@@ -1125,7 +1125,7 @@ fn testArgs() bool {
         return false;
     }
     const arg1 = std.mem.sliceTo(@as([*]u8, @ptrFromInt(@as(usize, @intCast(argv_ptrs[1])) + linear_memory_offset)), 0);
-    if (!std.mem.eql(u8, arg1, "arg1")) {
+    if (!std.mem.eql(u8, arg1, "arg 1")) {
         log.fatal.printf("args_get: arg1 mismatch: {s}\n", .{arg1});
         return false;
     }
