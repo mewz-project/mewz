@@ -1,7 +1,8 @@
 const std = @import("std");
 
 const max_argc = 64;
-const max_cmdline_len = 4096;
+// Same as COMMAND_LINE_SIZE on x86 Linux.
+const max_cmdline_len = 2048;
 
 var cmdline_storage: [max_cmdline_len]u8 = undefined;
 var argv_storage: [max_argc][]const u8 = undefined;
