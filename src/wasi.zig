@@ -444,9 +444,6 @@ pub export fn proc_exit(status: i32) callconv(.c) void {
 
 pub export fn sched_yield() callconv(.c) WasiError {
     log.debug.printf("WASI sched_yield\n", .{});
-    if (param.params.isNetworkEnabled()) {
-        net.flush();
-    }
 
     return WasiError.SUCCESS;
 }

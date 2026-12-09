@@ -7,9 +7,10 @@ const pci = @import("../../pci.zig");
 const sync = @import("../../sync.zig");
 
 const PACKET_MAX_LEN = 2048;
-const TX_BATCH_THRESHOLD: u16 = 8;
+const TX_BATCH_THRESHOLD: u16 = 64;
 
 pub var virtio_net: ?*VirtioNet = null;
+var tx_deferred: bool = false;
 
 extern fn rx_recv(data: *u8, len: u16) void;
 
@@ -236,6 +237,14 @@ fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
     virtio_net.?.receive();
+}
+
+pub fn setTxDefer(defer_tx: bool) void {
+    @atomicStore(bool, &tx_deferred, defer_tx, .release);
+}
+
+pub fn isTxDeferred() bool {
+    return @atomicLoad(bool, &tx_deferred, .acquire);
 }
 
 pub fn flush() void {
