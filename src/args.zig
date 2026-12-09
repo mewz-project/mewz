@@ -1,7 +1,10 @@
 const std = @import("std");
 
 const max_argc = 64;
+// Same as COMMAND_LINE_SIZE on x86 Linux.
+const max_cmdline_len = 2048;
 
+var cmdline_storage: [max_cmdline_len]u8 = undefined;
 var argv_storage: [max_argc][]const u8 = undefined;
 var argc: usize = 0;
 
@@ -9,7 +12,10 @@ var argc: usize = 0;
 ///
 /// Only tokens after a `--` separator become guest argv. Kernel parameters
 /// (`ip=10.0.2.15/24`, etc.) must appear before `--`.
-pub fn init(cmdline: []const u8) void {
+pub fn init(boot_cmdline: []const u8) void {
+    const cmdline_len = @min(boot_cmdline.len, max_cmdline_len);
+    @memcpy(cmdline_storage[0..cmdline_len], boot_cmdline[0..cmdline_len]);
+    const cmdline = cmdline_storage[0..cmdline_len];
     argc = 0;
     var after_separator = false;
     var iter = std.mem.splitScalar(u8, cmdline, ' ');
