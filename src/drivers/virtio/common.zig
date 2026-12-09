@@ -2,6 +2,7 @@ const std = @import("std");
 const ioapic = @import("../../ioapic.zig");
 const log = @import("../../log.zig");
 const mem = @import("../../mem.zig");
+const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
 
 const Allocator = std.mem.Allocator;
@@ -18,6 +19,8 @@ const Error = std.mem.Allocator.Error;
 pub const IsrStatus = enum(u32) {
     QUEUE = 0x1,
     CONFIG = 0x2,
+    // Both bits can be set at the same time.
+    _,
 
     const Self = @This();
 
@@ -28,45 +31,50 @@ pub const IsrStatus = enum(u32) {
 
 pub fn Virtio(comptime DeviceConfigType: type) type {
     return struct {
-        transport: VirtioMmioTransport(DeviceConfigType),
+        transport: Transport,
         virtqueues: []Virtqueue,
+
+        pub const Transport = VirtioTransport(DeviceConfigType);
 
         const Self = @This();
 
-        pub fn new(dev: *pci.Device, features: u64, queue_num: u32, allocator: Allocator) Error!Self {
-            var transport = VirtioMmioTransport(DeviceConfigType).new(@constCast(dev));
+        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) Error!Self {
+            var transport = virtio_transport;
 
-            transport.common_config.device_status = DeviceStatus.RESET.toInt();
-            transport.common_config.device_status |= DeviceStatus.ACKNOWLEDGE.toInt();
-            transport.common_config.device_status |= DeviceStatus.DRIVER.toInt();
+            // The status bits must be set one by one in this order.
+            transport.setStatus(DeviceStatus.RESET.toInt());
+            transport.setStatus(transport.status() | DeviceStatus.ACKNOWLEDGE.toInt());
+            transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
 
             const device_features = transport.read_device_feature();
             if ((device_features & features) != features) {
-                @panic("virtio net does not support required features");
+                @panic("virtio device does not support required features");
             }
             transport.write_driver_feature(features);
 
-            transport.common_config.device_status |= DeviceStatus.FEATURES_OK.toInt();
-            if ((transport.common_config.device_status & DeviceStatus.FEATURES_OK.toInt()) == 0) {
-                @panic("virtio net failed to set FEATURES_OK");
+            transport.setStatus(transport.status() | DeviceStatus.FEATURES_OK.toInt());
+            if ((transport.status() & DeviceStatus.FEATURES_OK.toInt()) == 0) {
+                @panic("virtio device failed to set FEATURES_OK");
             }
 
-            const queue_size = transport.common_config.queue_size;
             const virtqueues = try allocator.alloc(Virtqueue, queue_num);
             for (0..queue_num) |i| {
                 const queue_index = @as(u16, @intCast(i));
-                transport.common_config.queue_select = queue_index;
+                const queue_size = transport.queueMaxSize(queue_index);
                 const virtqueue = try Virtqueue.new(queue_index, queue_size, allocator);
-                transport.common_config.queue_desc = @as(u64, @intFromPtr(virtqueue.desc));
-                transport.common_config.queue_driver = @as(u64, @intCast(virtqueue.avail.addr()));
-                transport.common_config.queue_device = @as(u64, @intCast(virtqueue.used.addr()));
-                transport.common_config.queue_enable = 1;
+                transport.setupQueue(
+                    queue_index,
+                    queue_size,
+                    @as(u64, @intFromPtr(virtqueue.desc)),
+                    @as(u64, @intCast(virtqueue.avail.addr())),
+                    @as(u64, @intCast(virtqueue.used.addr())),
+                );
                 virtqueues[i] = virtqueue;
             }
 
-            ioapic.ioapicenable(dev.config.interrupt_line, 0);
+            ioapic.ioapicenable(transport.irq(), 0);
 
-            transport.common_config.device_status |= DeviceStatus.DRIVER_OK.toInt();
+            transport.setStatus(transport.status() | DeviceStatus.DRIVER_OK.toInt());
 
             return Self{
                 .transport = transport,
@@ -443,14 +451,183 @@ pub const VirtioCommonConfig = extern struct {
     queue_reset: u16,
 };
 
+// A virtio device is accessed through either the PCI bus or memory mapped registers (virtio-mmio).
+pub fn VirtioTransport(comptime DeviceConfigType: type) type {
+    return union(enum) {
+        pci: VirtioPciTransport(DeviceConfigType),
+        mmio: VirtioMmioTransport(DeviceConfigType),
+
+        const Self = @This();
+
+        pub fn deviceConfig(self: *const Self) *volatile DeviceConfigType {
+            return switch (self.*) {
+                inline else => |*t| t.deviceConfig(),
+            };
+        }
+
+        // IRQ line of the device on IOAPIC
+        pub fn irq(self: *const Self) u8 {
+            return switch (self.*) {
+                inline else => |*t| t.irq(),
+            };
+        }
+
+        pub fn status(self: *Self) u8 {
+            return switch (self.*) {
+                inline else => |*t| t.status(),
+            };
+        }
+
+        pub fn setStatus(self: *Self, value: u8) void {
+            switch (self.*) {
+                inline else => |*t| t.setStatus(value),
+            }
+        }
+
+        pub fn read_device_feature(self: *Self) u64 {
+            return switch (self.*) {
+                inline else => |*t| t.read_device_feature(),
+            };
+        }
+
+        pub fn write_driver_feature(self: *Self, value: u64) void {
+            switch (self.*) {
+                inline else => |*t| t.write_driver_feature(value),
+            }
+        }
+
+        // Return the maximum queue size supported by the device.
+        pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
+            return switch (self.*) {
+                inline else => |*t| t.queueMaxSize(queue_index),
+            };
+        }
+
+        // Tell the device the size and the addresses of the queue, and enable it.
+        pub fn setupQueue(self: *Self, queue_index: u16, queue_size: u16, desc: u64, driver: u64, device: u64) void {
+            switch (self.*) {
+                inline else => |*t| t.setupQueue(queue_index, queue_size, desc, driver, device),
+            }
+        }
+
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
+            switch (self.*) {
+                inline else => |*t| t.notifyQueue(virtq),
+            }
+        }
+
+        // Return the reason of the interrupt, and acknowledge it.
+        pub fn getIsr(self: *Self) ?IsrStatus {
+            return switch (self.*) {
+                inline else => |*t| t.getIsr(),
+            };
+        }
+    };
+}
+
+// Virtio Over MMIO: https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-1650002
 pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
+    return struct {
+        base: usize,
+        irq_line: u8,
+
+        const Self = @This();
+        const Reg = mmio.Reg;
+
+        pub fn new(dev: *const mmio.Device) Self {
+            return Self{
+                .base = dev.base,
+                .irq_line = dev.irq,
+            };
+        }
+
+        // The registers must be accessed with 32-bit wide reads and writes.
+        fn read(self: *const Self, offset: usize) u32 {
+            return @as(*volatile u32, @ptrFromInt(self.base + offset)).*;
+        }
+
+        fn write(self: *const Self, offset: usize, value: u32) void {
+            @as(*volatile u32, @ptrFromInt(self.base + offset)).* = value;
+        }
+
+        pub fn deviceConfig(self: *const Self) *volatile DeviceConfigType {
+            return @as(*volatile DeviceConfigType, @ptrFromInt(self.base + Reg.CONFIG));
+        }
+
+        pub fn irq(self: *const Self) u8 {
+            return self.irq_line;
+        }
+
+        pub fn status(self: *Self) u8 {
+            return @as(u8, @truncate(self.read(Reg.STATUS)));
+        }
+
+        pub fn setStatus(self: *Self, value: u8) void {
+            self.write(Reg.STATUS, value);
+        }
+
+        pub fn read_device_feature(self: *Self) u64 {
+            var value: u64 = 0;
+            self.write(Reg.DEVICE_FEATURES_SEL, 0);
+            value |= @as(u64, self.read(Reg.DEVICE_FEATURES));
+            self.write(Reg.DEVICE_FEATURES_SEL, 1);
+            value |= @as(u64, self.read(Reg.DEVICE_FEATURES)) << 32;
+            return value;
+        }
+
+        pub fn write_driver_feature(self: *Self, value: u64) void {
+            self.write(Reg.DRIVER_FEATURES_SEL, 0);
+            self.write(Reg.DRIVER_FEATURES, @as(u32, @truncate(value)));
+            self.write(Reg.DRIVER_FEATURES_SEL, 1);
+            self.write(Reg.DRIVER_FEATURES, @as(u32, @truncate(value >> 32)));
+        }
+
+        pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
+            self.write(Reg.QUEUE_SEL, queue_index);
+            return @as(u16, @truncate(self.read(Reg.QUEUE_NUM_MAX)));
+        }
+
+        pub fn setupQueue(self: *Self, queue_index: u16, queue_size: u16, desc: u64, driver: u64, device: u64) void {
+            self.write(Reg.QUEUE_SEL, queue_index);
+            self.write(Reg.QUEUE_NUM, queue_size);
+            self.write(Reg.QUEUE_DESC_LOW, @as(u32, @truncate(desc)));
+            self.write(Reg.QUEUE_DESC_HIGH, @as(u32, @truncate(desc >> 32)));
+            self.write(Reg.QUEUE_DRIVER_LOW, @as(u32, @truncate(driver)));
+            self.write(Reg.QUEUE_DRIVER_HIGH, @as(u32, @truncate(driver >> 32)));
+            self.write(Reg.QUEUE_DEVICE_LOW, @as(u32, @truncate(device)));
+            self.write(Reg.QUEUE_DEVICE_HIGH, @as(u32, @truncate(device >> 32)));
+            self.write(Reg.QUEUE_READY, 1);
+        }
+
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
+            if (virtq.not_notified_num_descs == 0) {
+                return;
+            }
+
+            self.write(Reg.QUEUE_NOTIFY, virtq.index);
+
+            virtq.not_notified_num_descs = 0;
+        }
+
+        pub fn getIsr(self: *Self) ?IsrStatus {
+            const val = self.read(Reg.INTERRUPT_STATUS);
+            if (val == 0) return null;
+            // Unlike PCI, reading the register does not clear it.
+            self.write(Reg.INTERRUPT_ACK, val);
+            return @as(IsrStatus, @enumFromInt(val & 0x3));
+        }
+    };
+}
+
+// Virtio Over PCI Bus: https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-1150001
+pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
     return extern struct {
         common_config: *volatile VirtioCommonConfig,
         device_config: *volatile DeviceConfigType,
         notify: usize,
         notify_off_multiplier: u32,
         isr: *volatile u32,
-        pci_dev: *const pci.Device,
+        irq_line: u8,
 
         const Self = @This();
 
@@ -461,7 +638,7 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
                 .notify = undefined,
                 .notify_off_multiplier = undefined,
                 .isr = undefined,
-                .pci_dev = dev,
+                .irq_line = dev.config.interrupt_line,
             };
 
             // Virtio Structure PCI Capabilities: https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-1240004
@@ -512,6 +689,36 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             @constCast(dev).enable_bus_master();
 
             return self;
+        }
+
+        pub fn deviceConfig(self: *const Self) *volatile DeviceConfigType {
+            return self.device_config;
+        }
+
+        pub fn irq(self: *const Self) u8 {
+            return self.irq_line;
+        }
+
+        pub fn status(self: *Self) u8 {
+            return self.common_config.device_status;
+        }
+
+        pub fn setStatus(self: *Self, value: u8) void {
+            self.common_config.device_status = value;
+        }
+
+        pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
+            self.common_config.queue_select = queue_index;
+            return self.common_config.queue_size;
+        }
+
+        pub fn setupQueue(self: *Self, queue_index: u16, queue_size: u16, desc: u64, driver: u64, device: u64) void {
+            self.common_config.queue_select = queue_index;
+            self.common_config.queue_size = queue_size;
+            self.common_config.queue_desc = desc;
+            self.common_config.queue_driver = driver;
+            self.common_config.queue_device = device;
+            self.common_config.queue_enable = 1;
         }
 
         pub fn read_device_feature(self: *Self) u64 {

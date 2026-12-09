@@ -79,6 +79,7 @@ fn detectTscFrequencyHz() u64 {
 
 pub fn init() void {
     tsc_freq_hz = detectTscFrequencyHz();
+    log.debug.printf("tsc frequency: {d} Hz\n", .{tsc_freq_hz});
     boot_tsc = x64.rdtsc();
 
     const boot_unix_secs = readRtcUnixSeconds() orelse param.params.epoch orelse

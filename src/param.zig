@@ -2,6 +2,15 @@ const std = @import("std");
 const log = @import("log.zig");
 const Ip4Address = std.os.linux.sockaddr;
 
+pub const MAX_VIRTIO_MMIO_DEVICES = 16;
+
+// virtio_mmio.device=<size>@<baseaddr>:<irq>
+pub const VirtioMmioDevice = struct {
+    base: u64,
+    size: u64,
+    irq: u8,
+};
+
 const Params = struct {
     addr: ?u32 = null,
     subnetmask: ?u32 = null,
@@ -9,6 +18,13 @@ const Params = struct {
     dns: u32 = defaultDns(),
     /// Unix epoch seconds for REALTIME clock fallback when CMOS RTC is unavailable.
     epoch: ?u64 = null,
+    /// virtio-mmio devices given by the hypervisor (e.g. Firecracker).
+    virtio_mmio_devices: [MAX_VIRTIO_MMIO_DEVICES]VirtioMmioDevice = undefined,
+    num_virtio_mmio_devices: usize = 0,
+
+    pub fn virtioMmioDevices(self: *const Params) []const VirtioMmioDevice {
+        return self.virtio_mmio_devices[0..self.num_virtio_mmio_devices];
+    }
 
     pub fn isNetworkEnabled(self: Params) bool {
         return self.addr != null and self.subnetmask != null and self.gateway != null;
@@ -53,10 +69,51 @@ pub fn parseFromArgs(args: []const u8) void {
             params.epoch = std.fmt.parseInt(u64, v, 10) catch {
                 @panic("invalid epoch format");
             };
+        } else if (std.mem.eql(u8, k, "virtio_mmio.device")) {
+            if (params.num_virtio_mmio_devices >= MAX_VIRTIO_MMIO_DEVICES) {
+                @panic("too many virtio_mmio.device parameters");
+            }
+            params.virtio_mmio_devices[params.num_virtio_mmio_devices] = parseVirtioMmioDevice(v) orelse {
+                @panic("invalid virtio_mmio.device format");
+            };
+            params.num_virtio_mmio_devices += 1;
         } else {
             continue;
         }
     }
+}
+
+// Parse <size>@<baseaddr>:<irq>[:<id>], which is the same format as Linux.
+// e.g. 4K@0xc0001000:6
+fn parseVirtioMmioDevice(str: []const u8) ?VirtioMmioDevice {
+    var size_and_rest = std.mem.splitScalar(u8, str, '@');
+    const size_str = size_and_rest.next() orelse return null;
+    const rest = size_and_rest.next() orelse return null;
+
+    var base_and_irq = std.mem.splitScalar(u8, rest, ':');
+    const base_str = base_and_irq.next() orelse return null;
+    const irq_str = base_and_irq.next() orelse return null;
+
+    return VirtioMmioDevice{
+        .size = parseSize(size_str) orelse return null,
+        .base = std.fmt.parseInt(u64, base_str, 0) catch return null,
+        .irq = std.fmt.parseInt(u8, irq_str, 0) catch return null,
+    };
+}
+
+// Parse a number with an optional K, M or G suffix.
+fn parseSize(str: []const u8) ?u64 {
+    if (str.len == 0) return null;
+
+    const shift: u6 = switch (str[str.len - 1]) {
+        'K', 'k' => 10,
+        'M', 'm' => 20,
+        'G', 'g' => 30,
+        else => 0,
+    };
+    const digits = if (shift == 0) str else str[0 .. str.len - 1];
+    const value = std.fmt.parseInt(u64, digits, 0) catch return null;
+    return std.math.shlExact(u64, value, shift) catch null;
 }
 
 fn parseIp(ip_str: []const u8) void {

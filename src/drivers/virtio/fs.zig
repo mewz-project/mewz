@@ -26,7 +26,7 @@ const VirtioFs = struct {
     const Self = @This();
 
     fn new(virtio: common.Virtio(VirtioFsDeviceConfig)) Self {
-        const cfg_tag = &virtio.transport.device_config.tag;
+        const cfg_tag = &virtio.transport.deviceConfig().tag;
         var tag: [36]u8 = undefined;
         for (0..tag.len) |i| tag[i] = cfg_tag[i];
 
@@ -398,8 +398,9 @@ pub fn init() bool {
         return false;
     };
 
+    const transport = common.VirtioPciTransport(VirtioFsDeviceConfig).new(&pci_dev);
     const virtio = common.Virtio(VirtioFsDeviceConfig)
-        .new(&pci_dev, (1 << 32), 2, mem.boottime_allocator.?) catch {
+        .new(.{ .pci = transport }, (1 << 32), 2, mem.boottime_allocator.?) catch {
         log.fatal.print("virtio-fs: virtio init failed\n");
         return false;
     };
@@ -411,7 +412,7 @@ pub fn init() bool {
     virtio_fs = @as(*VirtioFs, @ptrCast(fs_slice.ptr));
     virtio_fs.?.* = VirtioFs.new(virtio);
 
-    interrupt.registerIrq(virtio_fs.?.virtio.transport.pci_dev.config.interrupt_line, VirtioFs.handleIrq);
+    interrupt.registerIrq(virtio_fs.?.virtio.transport.irq(), VirtioFs.handleIrq);
 
     if (!virtio_fs.?.fuseInit()) {
         log.fatal.print("virtio-fs: FUSE_INIT failed\n");
