@@ -62,6 +62,13 @@ const Subscription = struct {
             },
         }
     }
+
+    pub fn isSocket(self: Self) bool {
+        return switch (self.target) {
+            .fd_read, .fd_write => |s| s.* == .socket,
+            .clock => false,
+        };
+    }
 };
 
 const Target = union(enum) {
@@ -159,9 +166,11 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
     }
 
     if (param.params.isNetworkEnabled()) {
+        net.setTxDefer(false);
         net.flush();
     }
     var last_timeout_check_ns = timer.getMonotonicNanoSeconds();
+    var socket_events: usize = 0;
 
     while (nevents == 0) {
         if (param.params.isNetworkEnabled()) {
@@ -179,10 +188,15 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
             const event = sub.toEvent() orelse continue;
             events[nevents] = event;
             nevents += 1;
+            if (sub.isSocket()) {
+                socket_events += 1;
+            }
         }
     }
 
-    net.flush();
+    if (param.params.isNetworkEnabled() and socket_events > 1) {
+        net.setTxDefer(true);
+    }
     return @as(i32, @intCast(nevents));
 }
 

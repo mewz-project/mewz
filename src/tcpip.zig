@@ -14,6 +14,7 @@ const types = @import("wasi/types.zig");
 const Stream = stream.Stream;
 
 fn waitForNetwork(waiter: *volatile sync.Waiter) void {
+    net.setTxDefer(false);
     net.flush();
     const interval_ns: u64 = 10_000_000;
     var last_check_ns = timer.getMonotonicNanoSeconds();
@@ -118,7 +119,6 @@ pub const Socket = struct {
 
         if (self.isNonBlocking()) {
             self.buffer.release();
-            net.flush();
             return Error.Again;
         }
 
@@ -150,7 +150,6 @@ pub const Socket = struct {
 
         if (self.isNonBlocking()) {
             self.buffer.release();
-            net.flush();
             return Stream.Error.Again;
         }
 
@@ -177,6 +176,9 @@ pub const Socket = struct {
         if (err < 0) {
             log.warn.printf("lwip_send failed: {d}\n", .{err});
             return Error.Failed;
+        }
+        if (!net.isTxDeferred()) {
+            net.flush();
         }
 
         return len;
