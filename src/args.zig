@@ -11,7 +11,7 @@ var argc: usize = 0;
 /// Parse guest command-line arguments from the multiboot cmdline.
 ///
 /// Only tokens after a `--` separator become guest argv. Kernel parameters
-/// (`ip=10.0.2.15/24`, etc.) must appear before `--`. A token in double quotes may contain spaces.
+/// (`ip=10.0.2.15/24`, etc.) must appear before `--`. A token in double or single quotes may contain spaces.
 pub fn init(boot_cmdline: []const u8) void {
     const cmdline_len = @min(boot_cmdline.len, max_cmdline_len);
     @memcpy(cmdline_storage[0..cmdline_len], boot_cmdline[0..cmdline_len]);
@@ -25,8 +25,8 @@ pub fn init(boot_cmdline: []const u8) void {
             continue;
         }
         var part: []const u8 = undefined;
-        if (cmdline[i] == '"') {
-            const end = std.mem.indexOfScalarPos(u8, cmdline, i + 1, '"') orelse cmdline.len;
+        if (cmdline[i] == '"' or cmdline[i] == '\'') {
+            const end = std.mem.indexOfScalarPos(u8, cmdline, i + 1, cmdline[i]) orelse cmdline.len;
             part = cmdline[i + 1 .. end];
             i = end + 1;
         } else {
