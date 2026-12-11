@@ -89,6 +89,10 @@ err_t tx_send(struct netif *netif, struct pbuf *head) {
 void rx_recv(void *data, u16_t size) {
   // Create pbuf in order to store read data
   struct pbuf* p = pbuf_alloc(PBUF_RAW, size, PBUF_POOL);
+  if (p == NULL) {
+    // Drop the frame like a NIC without free buffers. The sender retransmits or retries.
+    return;
+  }
   p->payload = data;
   p->len = size;
 
