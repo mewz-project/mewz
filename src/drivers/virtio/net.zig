@@ -4,6 +4,7 @@ const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
+const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
 
 const PACKET_MAX_LEN = 2048;
@@ -186,6 +187,7 @@ const VirtioNetDeviceConfig = bitpack struct {
 
 const Transport = common.Virtio(VirtioNetDeviceConfig).Transport;
 
+// Find a virtio-net device on the PCI bus or among the virtio-mmio devices.
 fn findDevice() ?Transport {
     for (pci.devices) |d| {
         var dev = d orelse continue;
@@ -193,6 +195,11 @@ fn findDevice() ?Transport {
             return Transport{ .pci = common.VirtioPciTransport(VirtioNetDeviceConfig).new(&dev) };
         }
     }
+
+    if (mmio.find(mmio.DEVICE_ID_NET)) |dev| {
+        return Transport{ .mmio = common.VirtioMmioTransport(VirtioNetDeviceConfig).new(&dev) };
+    }
+
     return null;
 }
 

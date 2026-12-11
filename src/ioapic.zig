@@ -46,8 +46,13 @@ comptime {
 
 var ioapic: *volatile IoApic = @ptrFromInt(IOAPIC);
 
+/// The largest IRQ number (input pin) of the IOAPIC.
+pub fn maxIrq() u32 {
+    return (ioapic.read(REG_VER) >> 16) & 0xff;
+}
+
 pub fn init() void {
-    const maxintr = (ioapic.read(REG_VER) >> 16) & 0xff;
+    const maxintr = maxIrq();
 
     // Mark all interrupts edge-triggered, active high, disabled,
     // and not routed to any CPUs.

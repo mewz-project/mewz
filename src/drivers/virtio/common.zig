@@ -2,6 +2,7 @@ const std = @import("std");
 const ioapic = @import("../../ioapic.zig");
 const log = @import("../../log.zig");
 const mem = @import("../../mem.zig");
+const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
 
 const Allocator = std.mem.Allocator;
@@ -18,6 +19,8 @@ const Error = std.mem.Allocator.Error;
 pub const IsrStatus = enum(u32) {
     QUEUE = 0x1,
     CONFIG = 0x2,
+    // Both bits can be set at the same time.
+    _,
 
     const Self = @This();
 
@@ -448,10 +451,11 @@ pub const VirtioCommonConfig = extern struct {
     queue_reset: u16,
 };
 
-// How the driver accesses a virtio device. Only the PCI transport is implemented.
+// A virtio device is accessed through either the PCI bus or memory mapped registers (virtio-mmio).
 pub fn VirtioTransport(comptime DeviceConfigType: type) type {
     return union(enum) {
         pci: VirtioPciTransport(DeviceConfigType),
+        mmio: VirtioMmioTransport(DeviceConfigType),
 
         const Self = @This();
 
@@ -517,6 +521,101 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             return switch (self.*) {
                 inline else => |*t| t.getIsr(),
             };
+        }
+    };
+}
+
+// Virtio Over MMIO: https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-1650002
+pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
+    return struct {
+        base: usize,
+        irq_line: u8,
+
+        const Self = @This();
+        const Reg = mmio.Reg;
+
+        pub fn new(dev: *const mmio.Device) Self {
+            return Self{
+                .base = dev.base,
+                .irq_line = dev.irq,
+            };
+        }
+
+        // The registers must be accessed with 32-bit wide reads and writes.
+        fn read(self: *const Self, offset: usize) u32 {
+            return @as(*volatile u32, @ptrFromInt(self.base + offset)).*;
+        }
+
+        fn write(self: *const Self, offset: usize, value: u32) void {
+            @as(*volatile u32, @ptrFromInt(self.base + offset)).* = value;
+        }
+
+        pub fn deviceConfig(self: *const Self) *volatile DeviceConfigType {
+            return @as(*volatile DeviceConfigType, @ptrFromInt(self.base + Reg.CONFIG));
+        }
+
+        pub fn irq(self: *const Self) u8 {
+            return self.irq_line;
+        }
+
+        pub fn status(self: *Self) u8 {
+            return @as(u8, @truncate(self.read(Reg.STATUS)));
+        }
+
+        pub fn setStatus(self: *Self, value: u8) void {
+            self.write(Reg.STATUS, value);
+        }
+
+        pub fn read_device_feature(self: *Self) u64 {
+            var value: u64 = 0;
+            self.write(Reg.DEVICE_FEATURES_SEL, 0);
+            value |= @as(u64, self.read(Reg.DEVICE_FEATURES));
+            self.write(Reg.DEVICE_FEATURES_SEL, 1);
+            value |= @as(u64, self.read(Reg.DEVICE_FEATURES)) << 32;
+            return value;
+        }
+
+        pub fn write_driver_feature(self: *Self, value: u64) void {
+            self.write(Reg.DRIVER_FEATURES_SEL, 0);
+            self.write(Reg.DRIVER_FEATURES, @as(u32, @truncate(value)));
+            self.write(Reg.DRIVER_FEATURES_SEL, 1);
+            self.write(Reg.DRIVER_FEATURES, @as(u32, @truncate(value >> 32)));
+        }
+
+        pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
+            self.write(Reg.QUEUE_SEL, queue_index);
+            return @as(u16, @truncate(self.read(Reg.QUEUE_NUM_MAX)));
+        }
+
+        pub fn setupQueue(self: *Self, queue_index: u16, queue_size: u16, desc: u64, driver: u64, device: u64) void {
+            self.write(Reg.QUEUE_SEL, queue_index);
+            self.write(Reg.QUEUE_NUM, queue_size);
+            self.write(Reg.QUEUE_DESC_LOW, @as(u32, @truncate(desc)));
+            self.write(Reg.QUEUE_DESC_HIGH, @as(u32, @truncate(desc >> 32)));
+            self.write(Reg.QUEUE_DRIVER_LOW, @as(u32, @truncate(driver)));
+            self.write(Reg.QUEUE_DRIVER_HIGH, @as(u32, @truncate(driver >> 32)));
+            self.write(Reg.QUEUE_DEVICE_LOW, @as(u32, @truncate(device)));
+            self.write(Reg.QUEUE_DEVICE_HIGH, @as(u32, @truncate(device >> 32)));
+            self.write(Reg.QUEUE_READY, 1);
+        }
+
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
+            if (virtq.not_notified_num_descs == 0) {
+                return;
+            }
+
+            self.write(Reg.QUEUE_NOTIFY, virtq.index);
+
+            virtq.not_notified_num_descs = 0;
+        }
+
+        pub fn getIsr(self: *Self) ?IsrStatus {
+            // Only the two lowest bits are defined.
+            const val = self.read(Reg.INTERRUPT_STATUS) & 0x3;
+            if (val == 0) return null;
+            // Unlike PCI, reading the register does not clear it.
+            self.write(Reg.INTERRUPT_ACK, val);
+            return @as(IsrStatus, @enumFromInt(val));
         }
     };
 }
