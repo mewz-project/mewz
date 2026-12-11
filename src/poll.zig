@@ -1,6 +1,9 @@
 const std = @import("std");
 const heap = @import("heap.zig");
 const log = @import("log.zig");
+const lwip = @import("lwip.zig");
+const net = @import("drivers/virtio/net.zig");
+const param = @import("param.zig");
 const stream = @import("stream.zig");
 const timer = @import("timer.zig");
 const types = @import("wasi/types.zig");
@@ -58,6 +61,13 @@ const Subscription = struct {
                 };
             },
         }
+    }
+
+    pub fn isSocket(self: Self) bool {
+        return switch (self.target) {
+            .fd_read, .fd_write => |s| s.* == .socket,
+            .clock => false,
+        };
     }
 };
 
@@ -155,15 +165,38 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         }
     }
 
+    if (param.params.isNetworkEnabled()) {
+        net.setTxDefer(false);
+        net.flush();
+    }
+    var last_timeout_check_ns = timer.getMonotonicNanoSeconds();
+    var socket_events: usize = 0;
+
     while (nevents == 0) {
+        if (param.params.isNetworkEnabled()) {
+            const now = timer.getMonotonicNanoSeconds();
+            if (now -% last_timeout_check_ns >= 1_000_000) {
+                last_timeout_check_ns = now;
+                lwip.acquire().sys_check_timeouts();
+                lwip.release();
+                net.flush();
+            }
+        }
+
         for (subscriptions) |s| {
             var sub = s orelse continue;
             const event = sub.toEvent() orelse continue;
             events[nevents] = event;
             nevents += 1;
+            if (sub.isSocket()) {
+                socket_events += 1;
+            }
         }
     }
 
+    if (param.params.isNetworkEnabled() and socket_events > 1) {
+        net.setTxDefer(true);
+    }
     return @as(i32, @intCast(nevents));
 }
 
