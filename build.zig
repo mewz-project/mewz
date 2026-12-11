@@ -192,6 +192,29 @@ pub fn build(b: *Build) !void {
 
     const debug_step = b.step("debug", "Debug the kernel");
     debug_step.dependOn(&debug_cmd.step);
+
+    // Firecracker loads the kernel with the 64-bit Linux boot protocol, so it takes mewz.elf as it is.
+    const firecracker_cmd_str = if (params.is_test)
+        [_][]const u8{"./scripts/integration-test-firecracker.sh"}
+    else
+        [_][]const u8{"./scripts/run-firecracker.sh"};
+
+    const firecracker_cmd = b.addSystemCommand(&firecracker_cmd_str);
+    if (!params.is_test) {
+        if (params.guest_args) |a| {
+            firecracker_cmd.addArg("--args");
+            firecracker_cmd.addArg(a);
+        }
+    }
+    firecracker_cmd.step.dependOn(b.getInstallStep());
+
+    const firecracker_step = b.step("run-firecracker", "Run the kernel on Firecracker");
+    if (params.mount_path != null) {
+        const fail = b.addFail("-Dmount is not supported on Firecracker: it has no virtio-fs device");
+        firecracker_step.dependOn(&fail.step);
+    } else {
+        firecracker_step.dependOn(&firecracker_cmd.step);
+    }
 }
 
 fn createTestDir(b: *Build) !void {
