@@ -171,15 +171,29 @@ pub fn rdtsc() u64 {
     return (@as(u64, hi) << 32) | lo;
 }
 
+pub fn wrmsr(msr: u32, value: u64) void {
+    asm volatile ("wrmsr"
+        :
+        : [msr] "{ecx}" (msr),
+          [lo] "{eax}" (@as(u32, @truncate(value))),
+          [hi] "{edx}" (@as(u32, @truncate(value >> 32))),
+    );
+}
+
 const kvm_cpuid_signature: u32 = 0x4000_0000;
+const kvm_cpuid_features: u32 = 0x4000_0001;
 const kvm_cpuid_timing_info: u32 = 0x4000_0010;
 const kvm_signature_ebx: u32 = 0x4b4d_564b; // "KVMK"
 const kvm_signature_ecx: u32 = 0x564b_4d56; // "VMKV"
 const kvm_signature_edx: u32 = 0x0000_004d; // "M"
 
-/// Returns TSC frequency in Hz from the KVM PV timing CPUID leaf (0x40000010).
-/// EAX holds the virtual TSC frequency in kHz.
-pub fn kvmTscFrequencyHz() ?u64 {
+const kvm_feature_clocksource: u32 = 1 << 0;
+const kvm_feature_clocksource2: u32 = 1 << 3;
+const msr_kvm_system_time: u32 = 0x12;
+const msr_kvm_system_time_new: u32 = 0x4b56_4d01;
+
+/// Returns the largest KVM CPUID leaf, or null when not running on KVM.
+fn kvmCpuidMaxLeaf() ?u32 {
     const signature = cpuid(kvm_cpuid_signature, 0);
     if (signature.ebx != kvm_signature_ebx or
         signature.ecx != kvm_signature_ecx or
@@ -187,8 +201,14 @@ pub fn kvmTscFrequencyHz() ?u64 {
     {
         return null;
     }
+    return signature.eax;
+}
 
-    if (signature.eax < kvm_cpuid_timing_info) {
+/// Returns TSC frequency in Hz from the KVM PV timing CPUID leaf (0x40000010).
+/// EAX holds the virtual TSC frequency in kHz.
+pub fn kvmTscFrequencyHz() ?u64 {
+    const max_leaf = kvmCpuidMaxLeaf() orelse return null;
+    if (max_leaf < kvm_cpuid_timing_info) {
         return null;
     }
 
@@ -198,6 +218,60 @@ pub fn kvmTscFrequencyHz() ?u64 {
     }
 
     return @as(u64, timing.eax) * 1000;
+}
+
+// struct pvclock_vcpu_time_info
+const PvclockVcpuTimeInfo = extern struct {
+    version: u32,
+    pad0: u32,
+    tsc_timestamp: u64,
+    system_time: u64,
+    tsc_to_system_mul: u32,
+    tsc_shift: i8,
+    flags: u8,
+    pad: [2]u8,
+};
+
+// Must not cross a page boundary. Physical address = virtual address.
+var kvmclock_time_info: PvclockVcpuTimeInfo align(64) = undefined;
+
+/// Returns TSC frequency in Hz from the kvmclock scale factors, as Linux does (pvclock_tsc_khz).
+/// For hypervisors without the timing leaf, such as Firecracker.
+pub fn kvmclockTscFrequencyHz() ?u64 {
+    const max_leaf = kvmCpuidMaxLeaf() orelse return null;
+    if (max_leaf < kvm_cpuid_features) {
+        return null;
+    }
+
+    const features = cpuid(kvm_cpuid_features, 0).eax;
+    const msr = if (features & kvm_feature_clocksource2 != 0)
+        msr_kvm_system_time_new
+    else if (features & kvm_feature_clocksource != 0)
+        msr_kvm_system_time
+    else
+        return null;
+
+    const info: *volatile PvclockVcpuTimeInfo = &kvmclock_time_info;
+    info.version = 0;
+    info.tsc_to_system_mul = 0;
+    // KVM fills in the structure before the vCPU runs again.
+    wrmsr(msr, @intFromPtr(&kvmclock_time_info) | 1);
+
+    const version = info.version;
+    const mul = info.tsc_to_system_mul;
+    const shift = info.tsc_shift;
+    const consistent = version & 1 == 0 and version == info.version;
+    wrmsr(msr, 0);
+    if (!consistent or mul == 0 or shift < -32 or shift > 32) {
+        return null;
+    }
+
+    // tsc_to_system_mul converts TSC ticks to nanoseconds: ns = ((tsc << shift) * mul) >> 32.
+    const hz: u64 = (@as(u64, 1_000_000_000) << 32) / mul;
+    if (shift < 0) {
+        return std.math.shlExact(u64, hz, @intCast(-@as(i16, shift))) catch null;
+    }
+    return hz >> @intCast(shift);
 }
 
 fn enableSSE() void {
