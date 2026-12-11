@@ -66,7 +66,7 @@ const VirtioNet = struct {
     const Self = @This();
 
     fn new(virtio: common.Virtio(VirtioNetDeviceConfig)) Self {
-        const cfg_mac = @as(*volatile [6]u8, @ptrCast(&virtio.transport.device_config.mac));
+        const cfg_mac = @as(*volatile [6]u8, @ptrCast(&virtio.transport.deviceConfig().mac));
         var mac_addr: [6]u8 = undefined;
         for (0..6) |i| mac_addr[i] = cfg_mac[i];
         log.info.printf("mac: {x}:{x}:{x}:{x}:{x}:{x}\n", .{ mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5] });
@@ -184,25 +184,29 @@ const VirtioNetDeviceConfig = bitpack struct {
     duplex: u8,
 };
 
-pub fn init() void {
-    var pci_dev = find: {
-        for (pci.devices) |d| {
-            const dev = d orelse continue;
-            if (dev.config.vendor_id == 0x1af4 and dev.config.device_id == 0x1041) {
-                break :find dev;
-            }
+const Transport = common.Virtio(VirtioNetDeviceConfig).Transport;
+
+fn findDevice() ?Transport {
+    for (pci.devices) |d| {
+        var dev = d orelse continue;
+        if (dev.config.vendor_id == 0x1af4 and dev.config.device_id == 0x1041) {
+            return Transport{ .pci = common.VirtioPciTransport(VirtioNetDeviceConfig).new(&dev) };
         }
-        @panic("virtio net is not found");
-    };
+    }
+    return null;
+}
+
+pub fn init() void {
+    const transport = findDevice() orelse @panic("virtio net is not found");
 
     // TODO: VIRTIO_F_VERSION_1
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(&pci_dev, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
     virtio_net.* = VirtioNet.new(virtio);
-    interrupt.registerIrq(virtio_net.virtio.transport.pci_dev.config.interrupt_line, handleIrq);
+    interrupt.registerIrq(virtio_net.virtio.transport.irq(), handleIrq);
     initialized = true;
 }
 
