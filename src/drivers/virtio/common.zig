@@ -14,6 +14,7 @@ const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 const Error = std.mem.Allocator.Error;
+const SetupError = Error || error{QueueUnavailable};
 
 pub const IsrStatus = enum(u32) {
     QUEUE = 0x1,
@@ -35,7 +36,7 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
 
         const Self = @This();
 
-        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) Error!Self {
+        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
             var transport = virtio_transport;
 
             transport.setStatus(DeviceStatus.RESET.toInt());
@@ -57,6 +58,9 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
             for (0..queue_num) |i| {
                 const queue_index = @as(u16, @intCast(i));
                 const queue_size = transport.queueMaxSize(queue_index);
+                if (queue_size == 0) {
+                    return error.QueueUnavailable;
+                }
                 const virtqueue = try Virtqueue.new(queue_index, queue_size, allocator);
                 transport.setupQueue(
                     queue_index,
