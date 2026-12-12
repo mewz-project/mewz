@@ -46,7 +46,6 @@ comptime {
 
 var ioapic: *volatile IoApic = @ptrFromInt(IOAPIC);
 
-/// The largest IRQ number (input pin) of the IOAPIC.
 pub fn maxIrq() u32 {
     return (ioapic.read(REG_VER) >> 16) & 0xff;
 }

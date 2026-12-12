@@ -1,16 +1,9 @@
-// Discovery of virtio devices on the virtio-mmio transport.
-//
-// On x86 there is no standard way to enumerate virtio-mmio devices, so the hypervisor
-// (e.g. Firecracker) tells their locations with the Linux kernel parameter:
-//   virtio_mmio.device=<size>@<baseaddr>:<irq>
-//
-// Virtio Over MMIO: https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-1650002
+// virtio-mmio devices cannot be enumerated, so the hypervisor lists them with virtio_mmio.device=.
 
 const ioapic = @import("../../ioapic.zig");
 const log = @import("../../log.zig");
 const param = @import("../../param.zig");
 
-// MMIO Device Register Layout
 pub const Reg = struct {
     pub const MAGIC_VALUE = 0x000;
     pub const VERSION = 0x004;
@@ -40,7 +33,6 @@ pub const Reg = struct {
 const MAGIC_VALUE: u32 = 0x74726976; // "virt"
 const VERSION: u32 = 2; // the legacy interface (version 1) is not supported
 
-// The size of the registers before the device-specific configuration space.
 const MIN_REGION_SIZE = Reg.CONFIG;
 
 pub const DEVICE_ID_NET: u32 = 1;
@@ -58,7 +50,6 @@ fn read(base: usize, offset: usize) u32 {
     return @as(*volatile u32, @ptrFromInt(base + offset)).*;
 }
 
-// Probe the devices specified by the kernel parameters.
 pub fn init() void {
     if (param.params.num_ignored_virtio_mmio_devices > 0) {
         log.warn.printf("virtio-mmio: ignored {d} invalid or extra virtio_mmio.device parameters\n", .{param.params.num_ignored_virtio_mmio_devices});

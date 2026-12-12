@@ -187,7 +187,6 @@ const VirtioNetDeviceConfig = bitpack struct {
 
 const Transport = common.Virtio(VirtioNetDeviceConfig).Transport;
 
-// Find a virtio-net device on the PCI bus or among the virtio-mmio devices.
 fn findDevice() ?Transport {
     for (pci.devices) |d| {
         var dev = d orelse continue;

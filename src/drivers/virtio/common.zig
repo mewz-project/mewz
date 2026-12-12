@@ -457,7 +457,6 @@ pub const VirtioCommonConfig = extern struct {
     queue_reset: u16,
 };
 
-// A virtio device is accessed through either the PCI bus or memory mapped registers (virtio-mmio).
 pub fn VirtioTransport(comptime DeviceConfigType: type) type {
     return union(enum) {
         pci: VirtioPciTransport(DeviceConfigType),
@@ -619,7 +618,6 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
-            // Only the two lowest bits are defined.
             const val = self.read(Reg.INTERRUPT_STATUS) & 0x3;
             if (val == 0) return null;
             // Unlike PCI, reading the register does not clear it.
