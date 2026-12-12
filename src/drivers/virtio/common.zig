@@ -41,7 +41,6 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
         pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) Error!Self {
             var transport = virtio_transport;
 
-            // The status bits must be set one by one in this order.
             transport.setStatus(DeviceStatus.RESET.toInt());
             transport.setStatus(transport.status() | DeviceStatus.ACKNOWLEDGE.toInt());
             transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
@@ -465,7 +464,6 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             };
         }
 
-        // IRQ line of the device on IOAPIC
         pub fn irq(self: *const Self) u8 {
             return switch (self.*) {
                 inline else => |*t| t.irq(),
@@ -496,14 +494,12 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
-        // Return the maximum queue size supported by the device.
         pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
             return switch (self.*) {
                 inline else => |*t| t.queueMaxSize(queue_index),
             };
         }
 
-        // Tell the device the size and the addresses of the queue, and enable it.
         pub fn setupQueue(self: *Self, queue_index: u16, queue_size: u16, desc: u64, driver: u64, device: u64) void {
             switch (self.*) {
                 inline else => |*t| t.setupQueue(queue_index, queue_size, desc, driver, device),
@@ -516,7 +512,7 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
-        // Return the reason of the interrupt, and acknowledge it.
+        // Also acknowledges the interrupt.
         pub fn getIsr(self: *Self) ?IsrStatus {
             return switch (self.*) {
                 inline else => |*t| t.getIsr(),
