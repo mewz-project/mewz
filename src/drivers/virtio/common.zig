@@ -15,6 +15,7 @@ const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 const Error = std.mem.Allocator.Error;
+const SetupError = Error || error{QueueUnavailable};
 
 pub const IsrStatus = enum(u32) {
     QUEUE = 0x1,
@@ -38,18 +39,21 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
 
         const Self = @This();
 
-        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) Error!Self {
+        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
             var transport = virtio_transport;
 
             transport.setStatus(DeviceStatus.RESET.toInt());
+            while (transport.status() != DeviceStatus.RESET.toInt()) {
+                std.atomic.spinLoopHint();
+            }
             transport.setStatus(transport.status() | DeviceStatus.ACKNOWLEDGE.toInt());
             transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
 
-            const device_features = transport.read_device_feature();
+            const device_features = transport.deviceFeatures();
             if ((device_features & features) != features) {
                 @panic("virtio device does not support required features");
             }
-            transport.write_driver_feature(features);
+            transport.setDriverFeatures(features);
 
             transport.setStatus(transport.status() | DeviceStatus.FEATURES_OK.toInt());
             if ((transport.status() & DeviceStatus.FEATURES_OK.toInt()) == 0) {
@@ -60,6 +64,9 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
             for (0..queue_num) |i| {
                 const queue_index = @as(u16, @intCast(i));
                 const queue_size = transport.queueMaxSize(queue_index);
+                if (queue_size == 0) {
+                    return error.QueueUnavailable;
+                }
                 const virtqueue = try Virtqueue.new(queue_index, queue_size, allocator);
                 transport.setupQueue(
                     queue_index,
@@ -482,15 +489,15 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
-        pub fn read_device_feature(self: *Self) u64 {
+        pub fn deviceFeatures(self: *Self) u64 {
             return switch (self.*) {
-                inline else => |*t| t.read_device_feature(),
+                inline else => |*t| t.deviceFeatures(),
             };
         }
 
-        pub fn write_driver_feature(self: *Self, value: u64) void {
+        pub fn setDriverFeatures(self: *Self, value: u64) void {
             switch (self.*) {
-                inline else => |*t| t.write_driver_feature(value),
+                inline else => |*t| t.setDriverFeatures(value),
             }
         }
 
@@ -512,10 +519,9 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
-        // Also acknowledges the interrupt.
-        pub fn getIsr(self: *Self) ?IsrStatus {
+        pub fn ackInterrupt(self: *Self) ?IsrStatus {
             return switch (self.*) {
-                inline else => |*t| t.getIsr(),
+                inline else => |*t| t.ackInterrupt(),
             };
         }
     };
@@ -562,7 +568,7 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             self.write(Reg.STATUS, value);
         }
 
-        pub fn read_device_feature(self: *Self) u64 {
+        pub fn deviceFeatures(self: *Self) u64 {
             var value: u64 = 0;
             self.write(Reg.DEVICE_FEATURES_SEL, 0);
             value |= @as(u64, self.read(Reg.DEVICE_FEATURES));
@@ -571,7 +577,7 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             return value;
         }
 
-        pub fn write_driver_feature(self: *Self, value: u64) void {
+        pub fn setDriverFeatures(self: *Self, value: u64) void {
             self.write(Reg.DRIVER_FEATURES_SEL, 0);
             self.write(Reg.DRIVER_FEATURES, @as(u32, @truncate(value)));
             self.write(Reg.DRIVER_FEATURES_SEL, 1);
@@ -605,7 +611,7 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             virtq.not_notified_num_descs = 0;
         }
 
-        pub fn getIsr(self: *Self) ?IsrStatus {
+        pub fn ackInterrupt(self: *Self) ?IsrStatus {
             // Only the two lowest bits are defined.
             const val = self.read(Reg.INTERRUPT_STATUS) & 0x3;
             if (val == 0) return null;
@@ -718,7 +724,7 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             self.common_config.queue_enable = 1;
         }
 
-        pub fn read_device_feature(self: *Self) u64 {
+        pub fn deviceFeatures(self: *Self) u64 {
             var value: u64 = 0;
             self.common_config.device_feature_select = 0;
             value |= @as(u64, self.common_config.device_feature);
@@ -727,7 +733,7 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             return value;
         }
 
-        pub fn write_driver_feature(self: *Self, value: u64) void {
+        pub fn setDriverFeatures(self: *Self, value: u64) void {
             self.common_config.driver_feature_select = 0;
             self.common_config.driver_feature = @as(u32, @intCast(value & 0xffffffff));
             self.common_config.driver_feature_select = 1;
@@ -747,7 +753,7 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             virtq.not_notified_num_descs = 0;
         }
 
-        pub fn getIsr(self: *Self) ?IsrStatus {
+        pub fn ackInterrupt(self: *Self) ?IsrStatus {
             const val = self.isr.*;
             if (val == 0) return null;
             return @as(IsrStatus, @enumFromInt(val & 0x3));
