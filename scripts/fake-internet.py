@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""The servers the integration test talks to, for a network namespace that has no way out.
-
-- DNS on port 53: answers every query with the A record 1.1.1.1.
-- HTTP on port 80: answers every GET with a short page.
-
-Used by scripts/integration-test-firecracker.sh.
-"""
+"""DNS (every name is 1.1.1.1) and HTTP servers for integration-test-firecracker.sh."""
 import http.server
 import socket
 import struct

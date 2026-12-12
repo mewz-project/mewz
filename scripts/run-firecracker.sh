@@ -1,6 +1,4 @@
 #!/bin/bash
-# Run Mewz on Firecracker.
-#
 # Usage: run-firecracker.sh [options]
 #   --args "<guest args>"  command-line arguments passed to the Wasm application
 #   --tap <dev>            use an existing TAP device instead of creating one
@@ -10,11 +8,8 @@
 #   --dns <addr>           DNS server for Mewz (default: 8.8.8.8)
 #   --kernel <path>        kernel image (default: zig-out/bin/mewz.elf)
 #
-# The firecracker binary is taken from $FIRECRACKER, or from PATH.
-#
-# Without --tap and --no-net, this script creates the TAP device "mewz-tap0", gives it the host
-# address (/24), and deletes it on exit. This needs root, so it calls sudo.
-# With --tap, the device must already be up and have the host address.
+# firecracker is taken from $FIRECRACKER or PATH.
+# Without --tap or --no-net, the TAP device mewz-tap0 is created with sudo and deleted on exit.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -152,11 +147,8 @@ cat > "$CONFIG" <<EOF
 }
 EOF
 
-# Mewz does not read the serial console. Keeping the terminal away from Firecracker leaves Ctrl-C
-# working as a way to stop it.
-# Firecracker runs in the background so that the traps above can stop it when this script is
-# interrupted or killed.
-# Firecracker exits with 0 when Mewz shuts down; the exit code of the Wasm application is not passed on.
+# Run in the background with no stdin, so that Ctrl-C reaches the traps above.
+# The exit code of the Wasm application is not passed on.
 "$FIRECRACKER" --no-api --config-file "$CONFIG" --level Error < /dev/null &
 FIRECRACKER_PID=$!
 wait "$FIRECRACKER_PID"

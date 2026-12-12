@@ -67,6 +67,5 @@ jobs:
           tar -xzf firecracker.tgz
           sudo install "release-${FIRECRACKER_VERSION}-x86_64/firecracker-${FIRECRACKER_VERSION}-x86_64" /usr/local/bin/firecracker
 
-      # As root, the script uses a new network namespace and has access to /dev/kvm.
       - name: Run tests on Firecracker
         run: sudo ./scripts/integration-test-firecracker.sh

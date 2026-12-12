@@ -193,7 +193,7 @@ pub fn build(b: *Build) !void {
     const debug_step = b.step("debug", "Debug the kernel");
     debug_step.dependOn(&debug_cmd.step);
 
-    // Firecracker loads the kernel with the 64-bit Linux boot protocol, so it takes mewz.elf as it is.
+    // Firecracker boots mewz.elf without rewrite-kernel.sh.
     const firecracker_cmd_str = if (params.is_test)
         [_][]const u8{"./scripts/integration-test-firecracker.sh"}
     else
