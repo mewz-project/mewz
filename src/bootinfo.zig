@@ -1,15 +1,8 @@
-// Boot information handed over by the boot loader, in a form that does not
-// depend on the boot protocol.
-//
-// Mewz can be entered in two ways (see boot.S):
-//   - Multiboot (QEMU -kernel, GRUB): EBX points to the Multiboot information structure.
-//   - 64-bit Linux boot protocol (Firecracker): RSI points to struct boot_params ("zero page").
-
 const std = @import("std");
 const multiboot = @import("multiboot.zig");
 const util = @import("util.zig");
 
-// Magic that boot.S passes when the kernel is entered through the 64-bit Linux boot protocol.
+// Set by boot.S for the Linux boot protocol.
 pub const LINUX_BOOT_MAGIC: u32 = 0xb002b002;
 
 pub const Protocol = enum {
@@ -23,7 +16,7 @@ pub const MemoryRegion = struct {
     available: bool,
 };
 
-// The zero page holds at most 128 E820 entries (E820_MAX_ENTRIES_ZEROPAGE).
+// E820_MAX_ENTRIES_ZEROPAGE
 const MAX_MEMORY_REGIONS = 128;
 
 pub const BootInfo = struct {
@@ -49,8 +42,6 @@ pub const BootInfo = struct {
 
 var boot_info: BootInfo = undefined;
 
-// Parse the structure passed by the boot loader.
-// The returned command line points into memory owned by the boot loader.
 pub fn init(magic: u32, addr: u32) *const BootInfo {
     boot_info.cmdline = "";
     boot_info.num_regions = 0;
@@ -85,13 +76,10 @@ fn parseMultiboot(addr: u32) void {
     }
 }
 
-// struct boot_params
 // https://www.kernel.org/doc/html/latest/arch/x86/zero-page.html
-const BOOT_PARAMS_E820_ENTRIES = 0x1e8; // u8
-const BOOT_PARAMS_CMD_LINE_PTR = 0x228; // u32, in struct setup_header
-const BOOT_PARAMS_E820_TABLE = 0x2d0; // struct boot_e820_entry[128]
-
-// struct boot_e820_entry { u64 addr; u64 size; u32 type; } __attribute__((packed))
+const BOOT_PARAMS_E820_ENTRIES = 0x1e8;
+const BOOT_PARAMS_CMD_LINE_PTR = 0x228;
+const BOOT_PARAMS_E820_TABLE = 0x2d0;
 const E820_ENTRY_SIZE = 20;
 const E820_TYPE_RAM = 1;
 

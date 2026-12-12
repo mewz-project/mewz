@@ -200,9 +200,7 @@ pub const Device = struct {
     }
 };
 
-// Check if PCI configuration mechanism #1 is available.
-// A hypervisor without PCI (e.g. Firecracker with the virtio-mmio transport)
-// does not implement CONFIG_ADDRESS, so the written value cannot be read back.
+// Without PCI (e.g. Firecracker), CONFIG_ADDRESS does not keep the written value.
 fn isAvailable() bool {
     const saved = x64.in(u32, CONDIG_ADDRESS);
     defer x64.out(CONDIG_ADDRESS, saved);

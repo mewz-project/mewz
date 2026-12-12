@@ -132,15 +132,12 @@ pub fn xchg(addr: *u32, newval: u32) u32 {
 }
 
 pub fn shutdown(status: u16) noreturn {
-    // QEMU: isa-debug-exit. QEMU exits with (status << 1) | 1.
+    // QEMU shutdown
     out(0x501, status);
 
-    // If we are still running, there is no isa-debug-exit device (e.g. Firecracker).
-    // Pulse the CPU reset line through the i8042 controller, which Firecracker treats
-    // as a request to stop the VM. The exit status cannot be passed in this way.
+    // Firecracker shutdown. The reset is handled asynchronously by the VMM.
     out(0x64, @as(u8, 0xfe));
 
-    // The reset is handled asynchronously by the VMM.
     cli();
     while (true) {
         asm volatile ("hlt");
