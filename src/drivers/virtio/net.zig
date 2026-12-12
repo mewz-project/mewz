@@ -9,6 +9,7 @@ const pci = @import("../../pci.zig");
 const PACKET_MAX_LEN = 2048;
 
 pub var virtio_net: *VirtioNet = undefined;
+var virtio_net_initialized: bool = false;
 
 extern fn rx_recv(data: *u8, len: u16) void;
 
@@ -202,6 +203,7 @@ pub fn init() void {
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
     virtio_net.* = VirtioNet.new(virtio);
     interrupt.registerIrq(virtio_net.virtio.transport.pci_dev.config.interrupt_line, handleIrq);
+    virtio_net_initialized = true;
 }
 
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
@@ -211,5 +213,6 @@ fn handleIrq(frame: *interrupt.InterruptFrame) void {
 }
 
 pub fn flush() void {
+    if (!virtio_net_initialized) return;
     virtio_net.virtio.transport.notifyQueue(virtio_net.transmitq());
 }

@@ -131,8 +131,17 @@ pub fn xchg(addr: *u32, newval: u32) u32 {
         : .{ .memory = true });
 }
 
-pub fn shutdown(status: u16) void {
+pub fn shutdown(status: u16) noreturn {
+    // QEMU shutdown
     out(0x501, status);
+
+    // Firecracker shutdown. The reset is handled asynchronously by the VMM.
+    out(0x64, @as(u8, 0xfe));
+
+    cli();
+    while (true) {
+        asm volatile ("hlt");
+    }
 }
 
 pub const CpuidResult = struct {

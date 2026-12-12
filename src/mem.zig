@@ -1,4 +1,4 @@
-const multiboot = @import("multiboot.zig");
+const bootinfo = @import("bootinfo.zig");
 const log = @import("log.zig");
 const sync = @import("sync.zig");
 const util = @import("util.zig");
@@ -15,6 +15,8 @@ pub extern const image_end: u8;
 pub const BLOCK_SIZE = 65536; // 64KiB
 pub const PAGE_SIZE = 4096; // 4KiB
 const MIN_BOOTTIME_ALLOCATOR_SIZE = 10 * 1024 * 1024; // 10 MiB
+// boot.S maps only the first 4 GiB.
+const MAPPED_MEMORY_END = 0x1_0000_0000;
 
 var free_blocks_internal = FreeBlocks{};
 var free_blocks_lock = SpinLock(FreeBlocks).new(&free_blocks_internal);
@@ -175,47 +177,38 @@ const PageMapEntry = bitpack struct(u64) {
     }
 };
 
-pub fn init(info: *multiboot.BootInfo) void {
+pub fn init(info: *const bootinfo.BootInfo) void {
     const image_end_addr = @intFromPtr(&image_end);
 
-    {
-        // disable alignment checks for mmaps
-        @setRuntimeSafety(false);
+    for (info.memoryRegions()) |region| {
+        log.debug.printf("memory region: base={x}, length={x}, available={}\n", .{ region.base, region.length, region.available });
 
-        var off: usize = 0;
-        while (off < info.mmap_length) {
-            const mmap = @as(*multiboot.MemoryMap, @ptrFromInt(off + info.mmap_addr));
-            log.debug.printf("mmap.type: {x}\n", .{@intFromEnum(mmap.type)});
+        // exclude the kernel image from available memory, because it's already used
+        const base = @max(image_end_addr, region.base);
+        const end = @min(region.base + region.length, MAPPED_MEMORY_END);
 
-            // exclude the kernel image from available memory, because it's already used
-            const base = @max(image_end_addr, mmap.base);
-            const end = mmap.base + mmap.length;
+        if (region.available and base < end) {
+            log.debug.printf("available memory: {x} - {x}\n", .{ base, end });
 
-            log.debug.printf("mmap.base: {x}\n", .{mmap.base});
-            log.debug.printf("end: {x}\n", .{end});
-
-            if (mmap.type == multiboot.MemoryType.available and base < end) {
-                log.debug.printf("available memory: {x} - {x}\n", .{ base, end });
-
-                // align the range to BLOCK_SIZE
-                const aligned_base = util.roundUp(usize, base, BLOCK_SIZE);
-                const aligned_end = util.roundDown(usize, end, BLOCK_SIZE);
-
-                const length = aligned_end - aligned_base;
-                if (length >= MIN_BOOTTIME_ALLOCATOR_SIZE) {
-                    // create a new allocator for the boot time
-                    const buf = @as([*]u8, @ptrFromInt(aligned_base))[0..length];
-                    boottime_fba = FixedBufferAllocator.init(buf);
-                    boottime_allocator = boottime_fba.?.allocator();
-
-                    log.debug.printf("boottime allocator: addr=0x{x}, len=0x{x}\n", .{ aligned_base, length });
-                } else {
-                    // add the range to the free list
-                    initRange(aligned_base, length);
-                }
+            // align the range to BLOCK_SIZE
+            const aligned_base = util.roundUp(usize, base, BLOCK_SIZE);
+            const aligned_end = util.roundDown(usize, end, BLOCK_SIZE);
+            if (aligned_base >= aligned_end) {
+                continue;
             }
 
-            off += mmap.size + @sizeOf(u32);
+            const length = aligned_end - aligned_base;
+            if (length >= MIN_BOOTTIME_ALLOCATOR_SIZE) {
+                // create a new allocator for the boot time
+                const buf = @as([*]u8, @ptrFromInt(aligned_base))[0..length];
+                boottime_fba = FixedBufferAllocator.init(buf);
+                boottime_allocator = boottime_fba.?.allocator();
+
+                log.debug.printf("boottime allocator: addr=0x{x}, len=0x{x}\n", .{ aligned_base, length });
+            } else {
+                // add the range to the free list
+                initRange(aligned_base, length);
+            }
         }
     }
 }
