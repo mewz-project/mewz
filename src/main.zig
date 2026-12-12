@@ -18,6 +18,7 @@ const timer = @import("timer.zig");
 const util = @import("util.zig");
 const bootinfo = @import("bootinfo.zig");
 const vfs = @import("vfs.zig");
+const virtio_mmio = @import("drivers/virtio/mmio.zig");
 const virtio_net = @import("drivers/virtio/net.zig");
 const interrupt = @import("interrupt.zig");
 const x64 = @import("x64.zig");
@@ -47,6 +48,7 @@ export fn bspEarlyInit(boot_magic: u32, boot_params: u32) align(16) callconv(.c)
     mem.init(boot_info);
     pci.init();
     log.debug.print("pci init finish\n");
+    virtio_mmio.init();
     if (param.params.isNetworkEnabled()) {
         virtio_net.init();
     }

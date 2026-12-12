@@ -4,6 +4,7 @@ const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
+const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
 
 const PACKET_MAX_LEN = 2048;
@@ -193,6 +194,12 @@ fn findDevice() ?Transport {
             return Transport{ .pci = common.VirtioPciTransport(VirtioNetDeviceConfig).new(&dev) };
         }
     }
+
+    if (mmio.find(mmio.DEVICE_ID_NET)) |dev| {
+        const transport = common.VirtioMmioTransport(VirtioNetDeviceConfig).new(&dev) orelse return null;
+        return Transport{ .mmio = transport };
+    }
+
     return null;
 }
 
