@@ -55,3 +55,17 @@ jobs:
       - name: Run tests
         run: |
           ./scripts/integration-test.sh --ci
+
+      - name: Install Firecracker
+        env:
+          FIRECRACKER_VERSION: v1.18.0
+          FIRECRACKER_SHA256: 1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o firecracker.tgz "https://github.com/firecracker-microvm/firecracker/releases/download/${FIRECRACKER_VERSION}/firecracker-${FIRECRACKER_VERSION}-x86_64.tgz"
+          echo "${FIRECRACKER_SHA256}  firecracker.tgz" | sha256sum -c -
+          tar -xzf firecracker.tgz
+          sudo install "release-${FIRECRACKER_VERSION}-x86_64/firecracker-${FIRECRACKER_VERSION}-x86_64" /usr/local/bin/firecracker
+
+      - name: Run tests on Firecracker
+        run: sudo ./scripts/integration-test-firecracker.sh
