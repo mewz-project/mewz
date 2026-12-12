@@ -590,6 +590,9 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
 
         pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
             self.write(Reg.QUEUE_SEL, queue_index);
+            if (self.read(Reg.QUEUE_READY) != 0) {
+                return 0;
+            }
             return @as(u16, @truncate(self.read(Reg.QUEUE_NUM_MAX)));
         }
 
