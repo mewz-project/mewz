@@ -40,6 +40,9 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
             var transport = virtio_transport;
 
             transport.setStatus(DeviceStatus.RESET.toInt());
+            while (transport.status() != DeviceStatus.RESET.toInt()) {
+                std.atomic.spinLoopHint();
+            }
             transport.setStatus(transport.status() | DeviceStatus.ACKNOWLEDGE.toInt());
             transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
 
