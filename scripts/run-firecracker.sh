@@ -101,7 +101,6 @@ trap 'exit 143' TERM
 
 # Firecracker has no real-time clock, so the current time is passed on the command line.
 BOOT_ARGS="epoch=$(date +%s)"
-NETWORK_INTERFACES=""
 
 if $USE_NET; then
     if [[ -z "$TAP" ]]; then
@@ -118,22 +117,35 @@ if $USE_NET; then
     fi
 
     BOOT_ARGS+=" ip=$GUEST_IP/24 gateway=$HOST_IP dns=$DNS"
-    # Mewz reads its MAC address from the device, so guest_mac is required.
-    NETWORK_INTERFACES="{ \"iface_id\": \"eth0\", \"guest_mac\": \"$GUEST_MAC\", \"host_dev_name\": \"$TAP\" }"
 fi
 
 if [[ -n "$GUEST_ARGS" ]]; then
     BOOT_ARGS+=" -- $GUEST_ARGS"
 fi
 
-# Escape the boot arguments for JSON.
-BOOT_ARGS_JSON=${BOOT_ARGS//\\/\\\\}
-BOOT_ARGS_JSON=${BOOT_ARGS_JSON//\"/\\\"}
+json_string() {
+    if [[ "$1" == *[[:cntrl:]]* ]]; then
+        echo "control characters are not allowed: ${1@Q}" >&2
+        return 1
+    fi
+    local s=${1//\\/\\\\}
+    s=${s//\"/\\\"}
+    printf '"%s"' "$s"
+}
+
+KERNEL_JSON=$(json_string "$KERNEL")
+BOOT_ARGS_JSON=$(json_string "$BOOT_ARGS")
+NETWORK_INTERFACES=""
+if $USE_NET; then
+    # Mewz reads its MAC address from the device, so guest_mac is required.
+    TAP_JSON=$(json_string "$TAP")
+    NETWORK_INTERFACES="{ \"iface_id\": \"eth0\", \"guest_mac\": \"$GUEST_MAC\", \"host_dev_name\": $TAP_JSON }"
+fi
 
 CONFIG=$(mktemp "${TMPDIR:-/tmp}/mewz-firecracker.XXXXXX")
 cat > "$CONFIG" <<EOF
 {
-  "boot-source": { "kernel_image_path": "$KERNEL", "boot_args": "$BOOT_ARGS_JSON" },
+  "boot-source": { "kernel_image_path": $KERNEL_JSON, "boot_args": $BOOT_ARGS_JSON },
   "drives": [],
   "machine-config": { "vcpu_count": 1, "mem_size_mib": 512 },
   "network-interfaces": [ $NETWORK_INTERFACES ]
