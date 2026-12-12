@@ -1,12 +1,6 @@
 #!/bin/bash
-# Run the integration test (zig build -Dtest=true) on Firecracker.
-#
-# The test runs in a new network namespace, so it needs neither root nor any change to the host
-# network: as root it uses "unshare -n", otherwise an unprivileged user namespace ("unshare -Urn").
-# The namespace has no way out, so scripts/fake-internet.py stands in for the servers the test talks
-# to (1.1.1.1:80, a DNS server, and the address the HTTP client test uses).
-#
-# virtio-fs is not available on Firecracker, so the file write test is skipped.
+# Run the integration test on Firecracker in a network namespace, which needs no root.
+# fake-internet.py stands in for the servers the test talks to. The virtio-fs test is skipped.
 set -eu
 
 SCRIPT=$(readlink -f "$0")
@@ -46,8 +40,7 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 
-# The server socket test waits for one connection on port 1234.
-# curl exits with 7 while Mewz is not listening yet, and with 28 on a timeout.
+# curl exits with 7 or 28 until Mewz listens on port 1234.
 (
     for _ in $(seq 1 "$TIMEOUT"); do
         rc=0
@@ -61,7 +54,6 @@ done
 CURL_LOOP_PID=$!
 
 # Mewz halts without shutting down when it panics, hence the timeout.
-# --foreground lets Ctrl-C reach run-firecracker.sh, which stops Firecracker on INT and TERM.
 set +e
 timeout --foreground "$TIMEOUT" ./scripts/run-firecracker.sh --host-ip "$HOST_IP" --guest-ip "$GUEST_IP" --dns "$HOST_IP" "$@" \
     | tee "$OUTPUT"
