@@ -382,7 +382,7 @@ const VirtioFs = struct {
     fn handleIrq(frame: *interrupt.InterruptFrame) void {
         _ = frame;
         const fs_dev = virtio_fs orelse return;
-        _ = fs_dev.virtio.transport.getIsr() orelse return;
+        _ = fs_dev.virtio.transport.ackInterrupt() orelse return;
     }
 };
 
