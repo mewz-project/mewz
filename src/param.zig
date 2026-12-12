@@ -92,15 +92,23 @@ fn parseVirtioMmioDevice(str: []const u8) ?VirtioMmioDevice {
     var size_and_rest = std.mem.splitScalar(u8, str, '@');
     const size_str = size_and_rest.next() orelse return null;
     const rest = size_and_rest.next() orelse return null;
+    if (size_and_rest.next() != null) return null;
 
-    var base_and_irq = std.mem.splitScalar(u8, rest, ':');
-    const base_str = base_and_irq.next() orelse return null;
-    const irq_str = base_and_irq.next() orelse return null;
+    var fields = std.mem.splitScalar(u8, rest, ':');
+    const base_str = fields.next() orelse return null;
+    const irq_str = fields.next() orelse return null;
+    if (fields.next()) |id_str| {
+        _ = std.fmt.parseInt(i32, id_str, 10) catch return null;
+    }
+    if (fields.next() != null) return null;
+
+    const irq = std.fmt.parseInt(u8, irq_str, 0) catch return null;
+    if (irq == 0) return null;
 
     return VirtioMmioDevice{
         .size = parseSize(size_str) orelse return null,
         .base = std.fmt.parseInt(u64, base_str, 0) catch return null,
-        .irq = std.fmt.parseInt(u8, irq_str, 0) catch return null,
+        .irq = irq,
     };
 }
 
