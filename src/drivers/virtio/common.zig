@@ -536,7 +536,11 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         const Self = @This();
         const Reg = mmio.Reg;
 
-        pub fn new(dev: *const mmio.Device) Self {
+        pub fn new(dev: *const mmio.Device) ?Self {
+            if (dev.size < Reg.CONFIG + @sizeOf(DeviceConfigType)) {
+                log.warn.printf("virtio-mmio: region at 0x{x} is too small for the device config\n", .{dev.base});
+                return null;
+            }
             return Self{
                 .base = dev.base,
                 .irq_line = dev.irq,

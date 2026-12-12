@@ -47,6 +47,7 @@ pub const DEVICE_ID_NET: u32 = 1;
 
 pub const Device = struct {
     base: usize,
+    size: usize,
     irq: u8,
     device_id: u32,
 };
@@ -67,7 +68,7 @@ pub fn init() void {
     for (param.params.virtioMmioDevices()) |p| {
         // The boot page table covers only the first 4GiB.
         const in_mapped_memory = p.base < 0x1_0000_0000 and p.size <= 0x1_0000_0000 - p.base;
-        if (p.size < MIN_REGION_SIZE or p.base % 4 != 0 or !in_mapped_memory) {
+        if (p.base == 0 or p.size < MIN_REGION_SIZE or p.base % 4 != 0 or !in_mapped_memory) {
             log.warn.printf("virtio-mmio: invalid region: base=0x{x}, size=0x{x}\n", .{ p.base, p.size });
             continue;
         }
@@ -95,7 +96,7 @@ pub fn init() void {
         }
 
         log.info.printf("virtio-mmio: found device at 0x{x}, irq {d}, device id {d}\n", .{ base, p.irq, device_id });
-        devices[num_devices] = Device{ .base = base, .irq = p.irq, .device_id = device_id };
+        devices[num_devices] = Device{ .base = base, .size = @intCast(p.size), .irq = p.irq, .device_id = device_id };
         num_devices += 1;
     }
 }

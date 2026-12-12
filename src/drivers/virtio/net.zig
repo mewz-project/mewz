@@ -197,7 +197,8 @@ fn findDevice() ?Transport {
     }
 
     if (mmio.find(mmio.DEVICE_ID_NET)) |dev| {
-        return Transport{ .mmio = common.VirtioMmioTransport(VirtioNetDeviceConfig).new(&dev) };
+        const transport = common.VirtioMmioTransport(VirtioNetDeviceConfig).new(&dev) orelse return null;
+        return Transport{ .mmio = transport };
     }
 
     return null;
