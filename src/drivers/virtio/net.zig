@@ -224,7 +224,6 @@ fn handleIrq(frame: *interrupt.InterruptFrame) void {
 }
 
 pub fn flush() void {
-    // The timer calls this periodically even if the network is disabled.
     if (!initialized) return;
     virtio_net.virtio.transport.notifyQueue(virtio_net.transmitq());
 }
