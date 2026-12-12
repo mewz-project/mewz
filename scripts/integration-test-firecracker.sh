@@ -62,10 +62,18 @@ CURL_LOOP_PID=$!
 
 # Mewz halts without shutting down when it panics, hence the timeout.
 # --foreground lets Ctrl-C reach run-firecracker.sh, which stops Firecracker on INT and TERM.
+set +e
 timeout --foreground "$TIMEOUT" ./scripts/run-firecracker.sh --host-ip "$HOST_IP" --guest-ip "$GUEST_IP" --dns "$HOST_IP" "$@" \
-    | tee "$OUTPUT" || true
+    | tee "$OUTPUT"
+FIRECRACKER_STATUS=${PIPESTATUS[0]}
+set -e
 
-if ! grep -aq "Integration test passed" "$OUTPUT"; then
+if [[ $FIRECRACKER_STATUS -eq 124 ]]; then
+    echo "Firecracker did not stop within $TIMEOUT seconds"
+elif [[ $FIRECRACKER_STATUS -ne 0 ]]; then
+    echo "Firecracker exited with $FIRECRACKER_STATUS"
+fi
+if [[ $FIRECRACKER_STATUS -ne 0 ]] || ! grep -aq "Integration test passed" "$OUTPUT"; then
     echo "Integration Test on Firecracker FAILED!!"
     exit 1
 fi
