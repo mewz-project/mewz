@@ -5,7 +5,6 @@ const Ip4Address = std.os.linux.sockaddr;
 // Firecracker announces up to 19 devices.
 pub const MAX_VIRTIO_MMIO_DEVICES = 32;
 
-// virtio_mmio.device=<size>@<baseaddr>:<irq>
 pub const VirtioMmioDevice = struct {
     base: u64,
     size: u64,
@@ -19,10 +18,8 @@ const Params = struct {
     dns: u32 = defaultDns(),
     /// Unix epoch seconds for REALTIME clock fallback when CMOS RTC is unavailable.
     epoch: ?u64 = null,
-    /// virtio-mmio devices given by the hypervisor (e.g. Firecracker).
     virtio_mmio_devices: [MAX_VIRTIO_MMIO_DEVICES]VirtioMmioDevice = undefined,
     num_virtio_mmio_devices: usize = 0,
-    /// virtio_mmio.device parameters that were invalid or over the limit. Ignored like Linux does.
     num_ignored_virtio_mmio_devices: usize = 0,
 
     pub fn virtioMmioDevices(self: *const Params) []const VirtioMmioDevice {
@@ -86,25 +83,31 @@ pub fn parseFromArgs(args: []const u8) void {
     }
 }
 
-// Parse <size>@<baseaddr>:<irq>[:<id>], which is the same format as Linux.
-// e.g. 4K@0xc0001000:6
+// <size>@<baseaddr>:<irq>[:<id>] as in Linux, e.g. 4K@0xc0001000:6
 fn parseVirtioMmioDevice(str: []const u8) ?VirtioMmioDevice {
     var size_and_rest = std.mem.splitScalar(u8, str, '@');
     const size_str = size_and_rest.next() orelse return null;
     const rest = size_and_rest.next() orelse return null;
+    if (size_and_rest.next() != null) return null;
 
-    var base_and_irq = std.mem.splitScalar(u8, rest, ':');
-    const base_str = base_and_irq.next() orelse return null;
-    const irq_str = base_and_irq.next() orelse return null;
+    var fields = std.mem.splitScalar(u8, rest, ':');
+    const base_str = fields.next() orelse return null;
+    const irq_str = fields.next() orelse return null;
+    if (fields.next()) |id_str| {
+        _ = std.fmt.parseInt(i32, id_str, 10) catch return null;
+    }
+    if (fields.next() != null) return null;
+
+    const irq = std.fmt.parseInt(u8, irq_str, 0) catch return null;
+    if (irq == 0) return null;
 
     return VirtioMmioDevice{
         .size = parseSize(size_str) orelse return null,
         .base = std.fmt.parseInt(u64, base_str, 0) catch return null,
-        .irq = std.fmt.parseInt(u8, irq_str, 0) catch return null,
+        .irq = irq,
     };
 }
 
-// Parse a number with an optional K, M or G suffix.
 fn parseSize(str: []const u8) ?u64 {
     if (str.len == 0) return null;
 

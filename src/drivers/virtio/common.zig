@@ -457,7 +457,6 @@ pub const VirtioCommonConfig = extern struct {
     queue_reset: u16,
 };
 
-// A virtio device is accessed through either the PCI bus or memory mapped registers (virtio-mmio).
 pub fn VirtioTransport(comptime DeviceConfigType: type) type {
     return union(enum) {
         pci: VirtioPciTransport(DeviceConfigType),
@@ -536,7 +535,11 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         const Self = @This();
         const Reg = mmio.Reg;
 
-        pub fn new(dev: *const mmio.Device) Self {
+        pub fn new(dev: *const mmio.Device) ?Self {
+            if (dev.size < Reg.CONFIG + @sizeOf(DeviceConfigType)) {
+                log.warn.printf("virtio-mmio: region at 0x{x} is too small for the device config\n", .{dev.base});
+                return null;
+            }
             return Self{
                 .base = dev.base,
                 .irq_line = dev.irq,
@@ -586,6 +589,9 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
 
         pub fn queueMaxSize(self: *Self, queue_index: u16) u16 {
             self.write(Reg.QUEUE_SEL, queue_index);
+            if (self.read(Reg.QUEUE_READY) != 0) {
+                return 0;
+            }
             return @as(u16, @truncate(self.read(Reg.QUEUE_NUM_MAX)));
         }
 
@@ -612,7 +618,6 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
-            // Only the two lowest bits are defined.
             const val = self.read(Reg.INTERRUPT_STATUS) & 0x3;
             if (val == 0) return null;
             // Unlike PCI, reading the register does not clear it.
