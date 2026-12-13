@@ -433,7 +433,6 @@ pub export fn proc_exit(status: i32) callconv(.c) void {
     log.debug.printf("WASI proc_exit: {d}\n", .{status});
 
     x64.shutdown(@as(u16, @intCast(status)));
-    unreachable;
 }
 
 pub export fn sched_yield() callconv(.c) WasiError {
