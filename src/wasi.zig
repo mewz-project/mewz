@@ -1024,10 +1024,6 @@ pub fn integrationTest() void {
         return;
     }
 
-    if (!testRxKickFlushesDeferredDuringInboundTraffic()) {
-        return;
-    }
-
     if (!testDeferredTxFlushOnPollEntry()) {
         return;
     }
@@ -2014,57 +2010,6 @@ fn testVirtioNetKernelSelfTests() bool {
         return false;
     }
     return true;
-}
-
-fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
-    @setRuntimeSafety(false);
-
-    const base: u32 = 4096;
-    const fd = openConnectedTestSocket(base) orelse {
-        log.fatal.print("rx kick e2e: connect failed\n");
-        return false;
-    };
-    defer _ = fd_close(fd);
-
-    const req1 = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: keep-alive\r\n\r\n";
-    const req2 = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
-    const req_off = base + 64;
-    @memcpy(guest.bytesAt(req_off)[0..req1.len], req1);
-    var send_iovec = guest.ptrFromGuest(IoVec, base + 24);
-    send_iovec.buf = req_off;
-    send_iovec.buf_len = req1.len;
-    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) return false;
-
-    net.setTxDefer(true);
-    @memcpy(guest.bytesAt(req_off)[0..req2.len], req2);
-    send_iovec.buf_len = req2.len;
-    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) return false;
-
-    var http_responses: u32 = 0;
-    const recv_off = base + 256;
-    var recv_iovec = guest.ptrFromGuest(IoVec, base + 40);
-    recv_iovec.buf = recv_off;
-    recv_iovec.buf_len = 512;
-    const deadline = timer.getMonotonicNanoSeconds() + 5_000_000_000;
-    while (timer.getMonotonicNanoSeconds() < deadline) {
-        const res = sock_recv(fd, base + 40, 1, 0, base + 48, base + 52);
-        if (res == .SUCCESS) {
-            const n = guest.ptrFromGuest(u32, base + 48).*;
-            const resp = guest.bytesAt(recv_off)[0..n];
-            if (n >= 5 and std.mem.eql(u8, resp[0..5], "HTTP/")) {
-                http_responses += 1;
-            }
-            if (http_responses >= 2) {
-                _ = sock_shutdown(fd, .BOTH);
-                return true;
-            }
-            continue;
-        }
-        if (res != .AGAIN) return false;
-        asm volatile ("pause");
-    }
-    log.fatal.printf("rx kick e2e: need 2 HTTP responses, saw {d}\n", .{http_responses});
-    return false;
 }
 
 fn testDeferredTxFlushOnPollEntry() bool {

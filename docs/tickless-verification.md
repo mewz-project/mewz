@@ -30,4 +30,4 @@ Throughput acceptance: **mewz-benchmark** CI on the PR branch (not duplicated he
 
 ## Kernel self-tests
 
-`src/wasi.zig` integration path includes virtio netdev self-tests and e2e checks for deferred TX flush via poll entry and inbound RX (RX-end kick).
+`src/wasi.zig` integration path includes virtio netdev self-tests (`net.selfTestRxEndTxKick*`), poll-entry deferred TX flush, and Plan C multi-socket defer latch. RX-end kick is not covered by a guest HTTP e2e test (poll entry would flush defer first); kernel self-tests cover that path.
