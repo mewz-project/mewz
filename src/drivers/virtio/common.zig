@@ -12,14 +12,9 @@ const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
 const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
 const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 
-pub const VIRTIO_F_RING_EVENT_IDX: u64 = 1 << 29;
 pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 pub const VIRTQ_USED_F_NO_NOTIFY: u16 = 1;
 pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
-
-fn vringNeedEvent(event_idx: u16, new_idx: u16, old_idx: u16) bool {
-    return (new_idx -% event_idx -% 1) < (new_idx -% old_idx);
-}
 
 const Error = std.mem.Allocator.Error;
 const SetupError = Error || error{QueueUnavailable};
@@ -46,7 +41,7 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
 
         const Self = @This();
 
-        pub fn new(virtio_transport: Transport, required_features: u64, optional_features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
+        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
             var transport = virtio_transport;
 
             transport.setStatus(DeviceStatus.RESET.toInt());
@@ -57,18 +52,15 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
             transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
 
             const device_features = transport.deviceFeatures();
-            if ((device_features & required_features) != required_features) {
+            if ((device_features & features) != features) {
                 @panic("virtio device does not support required features");
             }
-            const accepted_features = required_features | (device_features & optional_features);
-            transport.setDriverFeatures(accepted_features);
+            transport.setDriverFeatures(features);
 
             transport.setStatus(transport.status() | DeviceStatus.FEATURES_OK.toInt());
             if ((transport.status() & DeviceStatus.FEATURES_OK.toInt()) == 0) {
                 @panic("virtio device failed to set FEATURES_OK");
             }
-
-            const use_event_idx = (accepted_features & VIRTIO_F_RING_EVENT_IDX) != 0;
 
             const virtqueues = try allocator.alloc(Virtqueue, queue_num);
             for (0..queue_num) |i| {
@@ -78,7 +70,7 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
                     return error.QueueUnavailable;
                 }
                 const notify_addr = transport.queueNotifyAddr(queue_index);
-                const virtqueue = try Virtqueue.new(queue_index, queue_size, notify_addr, use_event_idx, allocator);
+                const virtqueue = try Virtqueue.new(queue_index, queue_size, notify_addr, allocator);
                 transport.setupQueue(
                     queue_index,
                     queue_size,
@@ -112,7 +104,6 @@ pub const Virtqueue = struct {
     avail_idx_shadow: u16 = 0,
     last_notified_avail_idx: u16 = 0,
     notify_addr: usize,
-    event_idx: bool = false,
     last_used_idx: u16,
     free_desc_head_idx: u16,
 
@@ -122,7 +113,7 @@ pub const Virtqueue = struct {
         return self.avail_idx_shadow -% self.last_notified_avail_idx;
     }
 
-    fn new(index: u16, queue_size: u16, notify_addr: usize, event_idx: bool, allocator: Allocator) Error!Self {
+    fn new(index: u16, queue_size: u16, notify_addr: usize, allocator: Allocator) Error!Self {
         const desc_slice = try allocator.alignedAlloc(VirtqDesc, std.mem.Alignment.fromByteUnits(16), queue_size * @sizeOf(VirtqDesc));
         @memset(desc_slice, VirtqDesc{ .addr = 0, .len = 0, .flags = 0, .next = 0 });
         const desc = @as([*]volatile VirtqDesc, @ptrCast(desc_slice));
@@ -141,7 +132,6 @@ pub const Virtqueue = struct {
             .num_descs = queue_size,
             .num_free_descs = queue_size,
             .notify_addr = notify_addr,
-            .event_idx = event_idx,
             .last_used_idx = 0,
             .free_desc_head_idx = 0,
         };
@@ -644,18 +634,11 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
                 return;
             }
 
-            const old_idx = virtq.last_notified_avail_idx;
-            const new_idx = virtq.avail_idx_shadow;
-            virtq.last_notified_avail_idx = new_idx;
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
 
             asm volatile ("mfence" ::: .{ .memory = true });
 
-            const needs_kick = if (virtq.event_idx)
-                vringNeedEvent(virtq.used.avail_event().*, new_idx, old_idx)
-            else
-                (virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0;
-
-            if (needs_kick) {
+            if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
                 self.write(Reg.QUEUE_NOTIFY, virtq.index);
             }
         }
@@ -800,18 +783,11 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
                 return;
             }
 
-            const old_idx = virtq.last_notified_avail_idx;
-            const new_idx = virtq.avail_idx_shadow;
-            virtq.last_notified_avail_idx = new_idx;
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
 
             asm volatile ("mfence" ::: .{ .memory = true });
 
-            const needs_kick = if (virtq.event_idx)
-                vringNeedEvent(virtq.used.avail_event().*, new_idx, old_idx)
-            else
-                (virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0;
-
-            if (needs_kick) {
+            if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
                 @as(*volatile u16, @ptrFromInt(virtq.notify_addr)).* = virtq.index;
             }
         }

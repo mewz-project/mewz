@@ -13,6 +13,9 @@ const TX_BATCH_THRESHOLD: u16 = 64;
 pub var virtio_net: ?*VirtioNet = null;
 var tx_deferred: bool = false;
 
+/// Ablation hook: when false, RX handling does not kick the transmit queue at the end.
+pub var rx_end_tx_kick_enabled: bool = true;
+
 extern fn rx_recv(data: *u8, len: u16) void;
 
 const VirtioNetDeviceFeature = enum(u64) {
@@ -97,16 +100,7 @@ const VirtioNet = struct {
         }
         self.virtio.transport.notifyQueue(rq);
 
-        if (tq.event_idx) {
-            tq.avail.used_event().* = 0xFFFF;
-        } else {
-            tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
-        }
-
-        if (rq.event_idx) {
-            rq.avail.used_event().* = 0;
-            asm volatile ("mfence" ::: .{ .memory = true });
-        }
+        tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
 
         return self;
     }
@@ -130,8 +124,6 @@ const VirtioNet = struct {
             if (tq.popUsedOne() == null) {
                 self.virtio.transport.notifyQueue(tq);
                 asm volatile ("pause");
-            } else if (tq.event_idx) {
-                tq.avail.used_event().* = tq.used.idx().* -% 1;
             }
         }
 
@@ -173,32 +165,29 @@ const VirtioNet = struct {
         lwip.release();
 
         const rq = self.receiveq();
-        while (true) {
-            while (rq.last_used_idx != rq.used.idx().*) {
-                const used_elem = rq.popUsedOne() orelse continue;
-                const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
-                const packet_buf = buf[@sizeOf(Header)..];
+        while (rq.last_used_idx != rq.used.idx().*) {
+            const used_elem = rq.popUsedOne() orelse continue;
+            const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
+            const packet_buf = buf[@sizeOf(Header)..];
 
-                rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
+            rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
 
-                rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
-                    .addr = rq.desc[used_elem.id].addr,
-                    .len = PACKET_MAX_LEN,
-                    .type = common.VirtqDescBufferType.WritableFromDevice,
-                }})[0..1]);
-            }
-
-            if (rq.pendingNotifyCount() > rq.num_descs / 2) {
-                self.virtio.transport.notifyQueue(rq);
-            }
-
-            if (!rq.event_idx) break;
-
-            rq.avail.used_event().* = rq.last_used_idx;
-            asm volatile ("mfence" ::: .{ .memory = true });
-            if (rq.last_used_idx == rq.used.idx().*) break;
+            rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
+                .addr = rq.desc[used_elem.id].addr,
+                .len = PACKET_MAX_LEN,
+                .type = common.VirtqDescBufferType.WritableFromDevice,
+            }})[0..1]);
         }
 
+        if (rq.pendingNotifyCount() > rq.num_descs / 2) {
+            self.virtio.transport.notifyQueue(rq);
+        }
+
+        self.flushTransmitAfterRx();
+    }
+
+    fn flushTransmitAfterRx(self: *Self) void {
+        if (!rx_end_tx_kick_enabled) return;
         self.virtio.transport.notifyQueue(self.transmitq());
     }
 };
@@ -233,10 +222,9 @@ fn findDevice() ?Transport {
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
-    const required_features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
-    const optional_features = common.VIRTIO_F_RING_EVENT_IDX;
+    const features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(transport, required_features, optional_features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
@@ -263,4 +251,38 @@ pub fn flush() void {
     sync.pushcli();
     defer sync.popcli();
     dev.virtio.transport.notifyQueue(dev.transmitq());
+}
+
+pub fn selfTestRxEndTxKick() bool {
+    const dev = virtio_net orelse return false;
+    const saved = rx_end_tx_kick_enabled;
+    rx_end_tx_kick_enabled = true;
+    defer rx_end_tx_kick_enabled = saved;
+
+    sync.pushcli();
+    defer sync.popcli();
+
+    dev.transmit("Z");
+    if (dev.transmitq().pendingNotifyCount() == 0) return false;
+    dev.flushTransmitAfterRx();
+    return dev.transmitq().pendingNotifyCount() == 0;
+}
+
+pub fn selfTestRxEndKickEnabledForRuntime() bool {
+    return rx_end_tx_kick_enabled;
+}
+
+pub fn selfTestRxEndTxKickDisabledLeavesPending() bool {
+    const dev = virtio_net orelse return false;
+    const saved = rx_end_tx_kick_enabled;
+    rx_end_tx_kick_enabled = false;
+    defer rx_end_tx_kick_enabled = saved;
+
+    sync.pushcli();
+    defer sync.popcli();
+
+    dev.transmit("Y");
+    if (dev.transmitq().pendingNotifyCount() == 0) return false;
+    dev.flushTransmitAfterRx();
+    return dev.transmitq().pendingNotifyCount() > 0;
 }
