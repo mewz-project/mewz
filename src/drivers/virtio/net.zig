@@ -100,7 +100,16 @@ const VirtioNet = struct {
         }
         self.virtio.transport.notifyQueue(rq);
 
-        tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        if (tq.event_idx) {
+            tq.avail.used_event().* = 0xFFFF;
+        } else {
+            tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        }
+
+        if (rq.event_idx) {
+            rq.avail.used_event().* = 0;
+            asm volatile ("mfence" ::: .{ .memory = true });
+        }
 
         return self;
     }
@@ -124,6 +133,8 @@ const VirtioNet = struct {
             if (tq.popUsedOne() == null) {
                 self.virtio.transport.notifyQueue(tq);
                 asm volatile ("pause");
+            } else if (tq.event_idx) {
+                tq.avail.used_event().* = tq.used.idx().* -% 1;
             }
         }
 
@@ -165,18 +176,26 @@ const VirtioNet = struct {
         lwip.release();
 
         const rq = self.receiveq();
-        while (rq.last_used_idx != rq.used.idx().*) {
-            const used_elem = rq.popUsedOne() orelse continue;
-            const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
-            const packet_buf = buf[@sizeOf(Header)..];
+        while (true) {
+            while (rq.last_used_idx != rq.used.idx().*) {
+                const used_elem = rq.popUsedOne() orelse continue;
+                const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
+                const packet_buf = buf[@sizeOf(Header)..];
 
-            rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
+                rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
 
-            rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
-                .addr = rq.desc[used_elem.id].addr,
-                .len = PACKET_MAX_LEN,
-                .type = common.VirtqDescBufferType.WritableFromDevice,
-            }})[0..1]);
+                rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
+                    .addr = rq.desc[used_elem.id].addr,
+                    .len = PACKET_MAX_LEN,
+                    .type = common.VirtqDescBufferType.WritableFromDevice,
+                }})[0..1]);
+            }
+
+            if (!rq.event_idx) break;
+            const reenable = rq.last_used_idx -% 1;
+            rq.avail.used_event().* = reenable;
+            asm volatile ("mfence" ::: .{ .memory = true });
+            if (rq.last_used_idx == rq.used.idx().*) break;
         }
 
         if (rq.pendingNotifyCount() > rq.num_descs / 2) {
@@ -222,9 +241,10 @@ fn findDevice() ?Transport {
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
-    const features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
+    const required_features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
+    const optional_features = common.VIRTIO_F_RING_EVENT_IDX;
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(transport, features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, required_features, optional_features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
