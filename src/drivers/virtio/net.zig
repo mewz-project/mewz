@@ -165,7 +165,9 @@ const VirtioNet = struct {
         lwip.release();
 
         const rq = self.receiveq();
+        var got_rx_packet = false;
         while (rq.last_used_idx != rq.used.idx().*) {
+            got_rx_packet = true;
             const used_elem = rq.popUsedOne() orelse continue;
             const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
             const packet_buf = buf[@sizeOf(Header)..];
@@ -179,7 +181,11 @@ const VirtioNet = struct {
             }})[0..1]);
         }
 
-        if (rq.pendingNotifyCount() > rq.num_descs / 2) {
+        // Firecracker virtio-mmio: always kick after recycling RX buffers (notifyQueue may no-op
+        // when VIRTQ_USED_F_NO_NOTIFY is set). Same kick path flushes batched TX at RX end.
+        if (got_rx_packet) {
+            self.virtio.transport.kickQueue(rq);
+        } else if (rq.pendingNotifyCount() > 0) {
             self.virtio.transport.notifyQueue(rq);
         }
 
@@ -188,7 +194,11 @@ const VirtioNet = struct {
 
     fn flushTransmitAfterRx(self: *Self) void {
         if (!rx_end_tx_kick_enabled) return;
-        self.virtio.transport.notifyQueue(self.transmitq());
+        const tq = self.transmitq();
+        if (tq.pendingNotifyCount() == 0) return;
+        sync.pushcli();
+        defer sync.popcli();
+        self.virtio.transport.kickQueue(tq);
     }
 };
 
@@ -248,9 +258,11 @@ pub fn isTxDeferred() bool {
 
 pub fn flush() void {
     const dev = virtio_net orelse return;
+    const tq = dev.transmitq();
+    if (tq.pendingNotifyCount() == 0) return;
     sync.pushcli();
     defer sync.popcli();
-    dev.virtio.transport.notifyQueue(dev.transmitq());
+    dev.virtio.transport.kickQueue(tq);
 }
 
 pub fn selfTestRxEndTxKick() bool {

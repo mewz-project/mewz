@@ -534,6 +534,12 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            switch (self.*) {
+                inline else => |*t| t.kickQueue(virtq),
+            }
+        }
+
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
             return switch (self.*) {
                 inline else => |*t| t.ackInterrupt(),
@@ -641,6 +647,14 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
                 self.write(Reg.QUEUE_NOTIFY, virtq.index);
             }
+        }
+
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
+
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            self.write(Reg.QUEUE_NOTIFY, virtq.index);
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
@@ -790,6 +804,15 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
                 @as(*volatile u16, @ptrFromInt(virtq.notify_addr)).* = virtq.index;
             }
+        }
+
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            _ = self;
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
+
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            @as(*volatile u16, @ptrFromInt(virtq.notify_addr)).* = virtq.index;
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {

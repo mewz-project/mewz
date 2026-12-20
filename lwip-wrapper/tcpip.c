@@ -245,6 +245,22 @@ err_t lwip_send(struct tcp_pcb *pcb, u8_t *data, u16_t size) {
   return tcp_output(pcb);
 }
 
+// Plan C: guest posted data with TX notify deferred; Nagle may have left segments
+// in sndbuf after lwip_send's tcp_output. Run again without Nagle in task context.
+void lwip_tcp_output_pcb(struct tcp_pcb *pcb) {
+  if (pcb == NULL || pcb->snd_buf == 0) {
+    return;
+  }
+  const int nodelay = tcp_nagle_disabled(pcb);
+  if (!nodelay) {
+    tcp_nagle_disable(pcb);
+  }
+  tcp_output(pcb);
+  if (!nodelay) {
+    tcp_nagle_enable(pcb);
+  }
+}
+
 err_t lwip_connect(struct tcp_pcb *pcb, u8_t ip[4], int port) {
   ip_addr_t *ipaddr = mem_malloc(sizeof(ip_addr_t));
   if (ipaddr == NULL) {

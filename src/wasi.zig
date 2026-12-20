@@ -19,6 +19,7 @@ const x64 = @import("x64.zig");
 const param = @import("param.zig");
 const lapic = @import("lapic.zig");
 const net = @import("drivers/virtio/net.zig");
+const sync = @import("sync.zig");
 
 const Stream = stream.Stream;
 const WasiError = types.WasiError;
@@ -2016,6 +2017,8 @@ fn testVirtioNetKernelSelfTests() bool {
     return true;
 }
 
+/// Deferred TX while recv-only (no `poll_oneoff` entry flush). Count every `HTTP/` per chunk:
+/// Firecracker/TAP often delivers both pipelined responses in one `sock_recv` buffer.
 fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
     @setRuntimeSafety(false);
 
@@ -2026,6 +2029,8 @@ fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
     };
     defer _ = fd_close(fd);
 
+    if (fd_fdstat_set_flags(fd, FdFlag.NonBlock.toInt()) != .SUCCESS) return false;
+
     const req1 = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: keep-alive\r\n\r\n";
     const req2 = "GET / HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n";
     const req_off = base + 64;
@@ -2033,12 +2038,21 @@ fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
     var send_iovec = guest.ptrFromGuest(IoVec, base + 24);
     send_iovec.buf = req_off;
     send_iovec.buf_len = req1.len;
-    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) return false;
+    sync.pushcli();
+    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) {
+        sync.popcli();
+        return false;
+    }
 
     net.setTxDefer(true);
     @memcpy(guest.bytesAt(req_off)[0..req2.len], req2);
     send_iovec.buf_len = req2.len;
-    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) return false;
+    if (sock_send(fd, base + 24, 1, 0, base + 32) != .SUCCESS) {
+        net.setTxDefer(false);
+        sync.popcli();
+        return false;
+    }
+    sync.popcli();
 
     var http_responses: u32 = 0;
     const recv_off = base + 256;
@@ -2051,8 +2065,10 @@ fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
         if (res == .SUCCESS) {
             const n = guest.ptrFromGuest(u32, base + 48).*;
             const resp = guest.bytesAt(recv_off)[0..n];
-            if (n >= 5 and std.mem.eql(u8, resp[0..5], "HTTP/")) {
+            var scan = resp;
+            while (std.mem.indexOf(u8, scan, "HTTP/")) |idx| {
                 http_responses += 1;
+                scan = scan[idx + 5 ..];
             }
             if (http_responses >= 2) {
                 _ = sock_shutdown(fd, .BOTH);

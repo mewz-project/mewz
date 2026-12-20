@@ -177,7 +177,9 @@ pub const Socket = struct {
             log.warn.printf("lwip_send failed: {d}\n", .{err});
             return Error.Failed;
         }
-        if (!net.isTxDeferred()) {
+        if (net.isTxDeferred()) {
+            locked_lwip.lwip_tcp_output_pcb(pcb);
+        } else {
             net.flush();
         }
 
