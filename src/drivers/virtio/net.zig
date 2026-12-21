@@ -13,7 +13,6 @@ const TX_BATCH_THRESHOLD: u16 = 64;
 pub var virtio_net: ?*VirtioNet = null;
 var tx_deferred: bool = false;
 
-/// Ablation hook: when false, RX handling does not kick the transmit queue at the end.
 pub var rx_end_tx_kick_enabled: bool = true;
 
 extern fn rx_recv(data: *u8, len: u16) void;
@@ -181,8 +180,6 @@ const VirtioNet = struct {
             }})[0..1]);
         }
 
-        // Firecracker virtio-mmio: always kick after recycling RX buffers (notifyQueue may no-op
-        // when VIRTQ_USED_F_NO_NOTIFY is set). Same kick path flushes batched TX at RX end.
         if (got_rx_packet) {
             self.virtio.transport.kickQueue(rq);
         } else if (rq.pendingNotifyCount() > 0) {

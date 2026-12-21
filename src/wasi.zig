@@ -2017,8 +2017,6 @@ fn testVirtioNetKernelSelfTests() bool {
     return true;
 }
 
-/// Deferred TX while recv-only (no `poll_oneoff` entry flush). Count every `HTTP/` per chunk:
-/// Firecracker/TAP often delivers both pipelined responses in one `sock_recv` buffer.
 fn testRxKickFlushesDeferredDuringInboundTraffic() bool {
     @setRuntimeSafety(false);
 
