@@ -649,6 +649,7 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
+        /// Notify the device even if used ring has VIRTQ_USED_F_NO_NOTIFY (Firecracker mmio).
         pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
             virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
 
