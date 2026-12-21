@@ -1,15 +1,19 @@
 const common = @import("common.zig");
-const heap = @import("../../heap.zig");
 const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
+const sync = @import("../../sync.zig");
 
 const PACKET_MAX_LEN = 2048;
+const TX_BATCH_THRESHOLD: u16 = 64;
 
 pub var virtio_net: ?*VirtioNet = null;
+var tx_deferred: bool = false;
+
+pub var rx_end_tx_kick_enabled: bool = true;
 
 extern fn rx_recv(data: *u8, len: u16) void;
 
@@ -59,7 +63,6 @@ const VirtioNet = struct {
 
     mac_addr: [6]u8,
 
-    tx_ring_index: usize,
     tx_ring: []u8,
     rx_ring: []u8,
 
@@ -74,13 +77,14 @@ const VirtioNet = struct {
         var self = Self{
             .virtio = virtio,
             .mac_addr = mac_addr,
-            .tx_ring_index = 0,
             .tx_ring = undefined,
             .rx_ring = undefined,
         };
 
-        const tx_ring_len = @as(usize, @intCast(self.transmitq().num_descs));
-        const rx_ring_len = @as(usize, @intCast(self.receiveq().num_descs));
+        const tq = self.transmitq();
+        const rq = self.receiveq();
+        const tx_ring_len = @as(usize, @intCast(tq.num_descs));
+        const rx_ring_len = @as(usize, @intCast(rq.num_descs));
         self.tx_ring = mem.boottime_allocator.?.alloc(u8, tx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net tx ring alloc failed");
         self.rx_ring = mem.boottime_allocator.?.alloc(u8, rx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net rx ring alloc failed");
 
@@ -91,11 +95,11 @@ const VirtioNet = struct {
                 .type = common.VirtqDescBufferType.WritableFromDevice,
             };
             var chain = [1]common.VirtqDescBuffer{desc_buf};
-            self.receiveq().enqueue(chain[0..1]);
-            self.virtio.transport.notifyQueue(self.receiveq());
+            rq.enqueue(chain[0..1]);
         }
+        self.virtio.transport.notifyQueue(rq);
 
-        self.transmitq().avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
 
         return self;
     }
@@ -114,9 +118,16 @@ const VirtioNet = struct {
     ) void {
         @setRuntimeSafety(false);
 
-        const idx = self.tx_ring_index % self.transmitq().num_descs;
-        const base = @intFromPtr(&self.tx_ring[idx * PACKET_MAX_LEN]);
-        defer self.tx_ring_index +%= 1;
+        const tq = self.transmitq();
+        while (tq.num_free_descs == 0) {
+            if (tq.popUsedOne() == null) {
+                self.virtio.transport.notifyQueue(tq);
+                asm volatile ("pause");
+            }
+        }
+
+        const idx = tq.free_desc_head_idx;
+        const base = @intFromPtr(&self.tx_ring[@as(usize, idx) * PACKET_MAX_LEN]);
 
         const header = @as(*Header, @ptrFromInt(base));
         header.* = Header{
@@ -138,40 +149,53 @@ const VirtioNet = struct {
             .type = common.VirtqDescBufferType.ReadonlyFromDevice,
         }};
 
-        self.transmitq().enqueue(desc_buf[0..1]);
+        tq.enqueue(desc_buf[0..1]);
 
-        if (self.transmitq().not_notified_num_descs > self.transmitq().num_descs / 2) {
-            self.virtio.transport.notifyQueue(self.transmitq());
+        if (tq.pendingNotifyCount() >= TX_BATCH_THRESHOLD) {
+            self.virtio.transport.notifyQueue(tq);
         }
     }
 
     pub fn receive(self: *Self) void {
         const isr = self.virtio.transport.ackInterrupt() orelse return;
-        if (isr.isQueue()) {
-            lwip.acquire().sys_check_timeouts();
-            lwip.release();
+        if (!isr.isQueue()) return;
 
-            const rq = self.receiveq();
-            while (rq.last_used_idx != rq.used.idx().*) {
-                // Each packet is contained in a single descriptor,
-                // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
-                const used_elem = rq.popUsedOne() orelse continue;
-                const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
-                const packet_buf = buf[@sizeOf(Header)..];
+        lwip.acquire().sys_check_timeouts();
+        lwip.release();
 
-                rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
+        const rq = self.receiveq();
+        var got_rx_packet = false;
+        while (rq.last_used_idx != rq.used.idx().*) {
+            got_rx_packet = true;
+            const used_elem = rq.popUsedOne() orelse continue;
+            const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
+            const packet_buf = buf[@sizeOf(Header)..];
 
-                rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
-                    .addr = rq.desc[used_elem.id].addr,
-                    .len = PACKET_MAX_LEN,
-                    .type = common.VirtqDescBufferType.WritableFromDevice,
-                }})[0..1]);
-            }
+            rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
 
-            if (rq.not_notified_num_descs > rq.num_descs / 2) {
-                self.virtio.transport.notifyQueue(self.receiveq());
-            }
+            rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
+                .addr = rq.desc[used_elem.id].addr,
+                .len = PACKET_MAX_LEN,
+                .type = common.VirtqDescBufferType.WritableFromDevice,
+            }})[0..1]);
         }
+
+        if (got_rx_packet) {
+            self.virtio.transport.kickQueue(rq);
+        } else if (rq.pendingNotifyCount() > 0) {
+            self.virtio.transport.notifyQueue(rq);
+        }
+
+        self.flushTransmitAfterRx();
+    }
+
+    fn flushTransmitAfterRx(self: *Self) void {
+        if (!rx_end_tx_kick_enabled) return;
+        const tq = self.transmitq();
+        if (tq.pendingNotifyCount() == 0) return;
+        sync.pushcli();
+        defer sync.popcli();
+        self.virtio.transport.kickQueue(tq);
     }
 };
 
@@ -205,9 +229,9 @@ fn findDevice() ?Transport {
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
-    // TODO: VIRTIO_F_VERSION_1
+    const features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(transport, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
@@ -221,7 +245,53 @@ fn handleIrq(frame: *interrupt.InterruptFrame) void {
     virtio_net.?.receive();
 }
 
+pub fn setTxDefer(defer_tx: bool) void {
+    @atomicStore(bool, &tx_deferred, defer_tx, .release);
+}
+
+pub fn isTxDeferred() bool {
+    return @atomicLoad(bool, &tx_deferred, .acquire);
+}
+
 pub fn flush() void {
     const dev = virtio_net orelse return;
-    dev.virtio.transport.notifyQueue(dev.transmitq());
+    const tq = dev.transmitq();
+    if (tq.pendingNotifyCount() == 0) return;
+    sync.pushcli();
+    defer sync.popcli();
+    dev.virtio.transport.kickQueue(tq);
+}
+
+pub fn selfTestRxEndTxKick() bool {
+    const dev = virtio_net orelse return false;
+    const saved = rx_end_tx_kick_enabled;
+    rx_end_tx_kick_enabled = true;
+    defer rx_end_tx_kick_enabled = saved;
+
+    sync.pushcli();
+    defer sync.popcli();
+
+    dev.transmit("Z");
+    if (dev.transmitq().pendingNotifyCount() == 0) return false;
+    dev.flushTransmitAfterRx();
+    return dev.transmitq().pendingNotifyCount() == 0;
+}
+
+pub fn selfTestRxEndKickEnabledForRuntime() bool {
+    return rx_end_tx_kick_enabled;
+}
+
+pub fn selfTestRxEndTxKickDisabledLeavesPending() bool {
+    const dev = virtio_net orelse return false;
+    const saved = rx_end_tx_kick_enabled;
+    rx_end_tx_kick_enabled = false;
+    defer rx_end_tx_kick_enabled = saved;
+
+    sync.pushcli();
+    defer sync.popcli();
+
+    dev.transmit("Y");
+    if (dev.transmitq().pendingNotifyCount() == 0) return false;
+    dev.flushTransmitAfterRx();
+    return dev.transmitq().pendingNotifyCount() > 0;
 }

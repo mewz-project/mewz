@@ -1,5 +1,4 @@
 const interrupt = @import("interrupt.zig");
-const timer = @import("timer.zig");
 
 const LAPIC = 0xFEE00000;
 
@@ -45,11 +44,6 @@ pub fn init() void {
     // Enable local APIC; set spurious interrupt vector.
     lapicw(SVR, ENABLE | (interrupt.T_IRQ0 + interrupt.IRQ_SPURIOUS));
 
-    // Periodic LAPIC timer for network flush.
-    lapicw(TDCR, X1);
-    lapicw(TIMER, PERIODIC | (interrupt.T_IRQ0 + timer.IRQ_TIMER));
-    lapicw(TICR, 1000000);
-
     // Disable logical interrupt lines.
     lapicw(LINT0, MASKED);
     lapicw(LINT1, MASKED);
@@ -76,8 +70,26 @@ pub fn init() void {
     lapicw(ICRLO, BCAST | INIT | LEVEL);
     while (lapic[ICRLO] & DELIVS != 0) {}
 
+    lapicw(TIMER, MASKED);
+    lapicw(TICR, 0);
+
     // Enable interrupts on the APIC (but not on the processor).
     lapicw(TPR, 0);
+}
+
+pub fn startMaskedPeriodicTimer(initial_count: u32) void {
+    lapicw(TDCR, X1);
+    lapicw(TIMER, PERIODIC | MASKED);
+    lapicw(TICR, initial_count);
+}
+
+pub fn stopTimer() void {
+    lapicw(TIMER, MASKED);
+    lapicw(TICR, 0);
+}
+
+pub fn isTimerMasked() bool {
+    return (lapic[TIMER] & MASKED) != 0;
 }
 
 pub fn lapicid() u32 {

@@ -12,6 +12,8 @@ const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
 const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
 const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 
+pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
+pub const VIRTQ_USED_F_NO_NOTIFY: u16 = 1;
 pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 const Error = std.mem.Allocator.Error;
@@ -67,7 +69,8 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
                 if (queue_size == 0) {
                     return error.QueueUnavailable;
                 }
-                const virtqueue = try Virtqueue.new(queue_index, queue_size, allocator);
+                const notify_addr = transport.queueNotifyAddr(queue_index);
+                const virtqueue = try Virtqueue.new(queue_index, queue_size, notify_addr, allocator);
                 transport.setupQueue(
                     queue_index,
                     queue_size,
@@ -98,13 +101,19 @@ pub const Virtqueue = struct {
     index: u16,
     num_descs: u16,
     num_free_descs: u16,
-    not_notified_num_descs: u16 = 0,
+    avail_idx_shadow: u16 = 0,
+    last_notified_avail_idx: u16 = 0,
+    notify_addr: usize,
     last_used_idx: u16,
     free_desc_head_idx: u16,
 
     const Self = @This();
 
-    fn new(index: u16, queue_size: u16, allocator: Allocator) Error!Self {
+    pub fn pendingNotifyCount(self: *const Self) u16 {
+        return self.avail_idx_shadow -% self.last_notified_avail_idx;
+    }
+
+    fn new(index: u16, queue_size: u16, notify_addr: usize, allocator: Allocator) Error!Self {
         const desc_slice = try allocator.alignedAlloc(VirtqDesc, std.mem.Alignment.fromByteUnits(16), queue_size * @sizeOf(VirtqDesc));
         @memset(desc_slice, VirtqDesc{ .addr = 0, .len = 0, .flags = 0, .next = 0 });
         const desc = @as([*]volatile VirtqDesc, @ptrCast(desc_slice));
@@ -122,6 +131,7 @@ pub const Virtqueue = struct {
             .index = index,
             .num_descs = queue_size,
             .num_free_descs = queue_size,
+            .notify_addr = notify_addr,
             .last_used_idx = 0,
             .free_desc_head_idx = 0,
         };
@@ -169,11 +179,11 @@ pub const Virtqueue = struct {
         }
 
         self.num_free_descs -= @as(u16, @intCast(chain.len));
-        self.not_notified_num_descs += @as(u16, @intCast(chain.len));
 
-        const avail_idx = (self.avail.idx().* % self.num_descs);
-        self.avail.ring()[avail_idx] = head_idx;
-        self.avail.idx().* +%= 1;
+        self.avail.ring()[self.avail_idx_shadow % self.num_descs] = head_idx;
+        asm volatile ("" ::: .{ .memory = true });
+        self.avail_idx_shadow +%= 1;
+        self.avail.idx().* = self.avail_idx_shadow;
     }
 
     // Return the descriptor chain specified by used ring,
@@ -512,9 +522,21 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
+        pub fn queueNotifyAddr(self: *Self, queue_index: u16) usize {
+            return switch (self.*) {
+                inline else => |*t| t.queueNotifyAddr(queue_index),
+            };
+        }
+
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
             switch (self.*) {
                 inline else => |*t| t.notifyQueue(virtq),
+            }
+        }
+
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            switch (self.*) {
+                inline else => |*t| t.kickQueue(virtq),
             }
         }
 
@@ -607,14 +629,32 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             self.write(Reg.QUEUE_READY, 1);
         }
 
+        pub fn queueNotifyAddr(self: *const Self, queue_index: u16) usize {
+            _ = self;
+            _ = queue_index;
+            return 0;
+        }
+
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
-            if (virtq.not_notified_num_descs == 0) {
+            if (virtq.avail_idx_shadow == virtq.last_notified_avail_idx) {
                 return;
             }
 
-            self.write(Reg.QUEUE_NOTIFY, virtq.index);
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
 
-            virtq.not_notified_num_descs = 0;
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
+                self.write(Reg.QUEUE_NOTIFY, virtq.index);
+            }
+        }
+
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
+
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            self.write(Reg.QUEUE_NOTIFY, virtq.index);
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
@@ -729,6 +769,12 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             self.common_config.queue_enable = 1;
         }
 
+        pub fn queueNotifyAddr(self: *Self, queue_index: u16) usize {
+            self.common_config.queue_select = queue_index;
+            const offset = self.notify_off_multiplier * self.common_config.queue_notify_off;
+            return self.notify + @as(usize, @intCast(offset));
+        }
+
         pub fn deviceFeatures(self: *Self) u64 {
             var value: u64 = 0;
             self.common_config.device_feature_select = 0;
@@ -746,16 +792,27 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
         }
 
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
-            if (virtq.not_notified_num_descs == 0) {
+            _ = self;
+            if (virtq.avail_idx_shadow == virtq.last_notified_avail_idx) {
                 return;
             }
 
-            self.common_config.queue_select = virtq.index;
-            const offset = self.notify_off_multiplier * self.common_config.queue_notify_off;
-            const addr = self.notify + @as(usize, @intCast(offset));
-            @as(*volatile u16, @ptrFromInt(addr)).* = virtq.index;
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
 
-            virtq.not_notified_num_descs = 0;
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            if ((virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) == 0) {
+                @as(*volatile u16, @ptrFromInt(virtq.notify_addr)).* = virtq.index;
+            }
+        }
+
+        pub fn kickQueue(self: *Self, virtq: *Virtqueue) void {
+            _ = self;
+            virtq.last_notified_avail_idx = virtq.avail_idx_shadow;
+
+            asm volatile ("mfence" ::: .{ .memory = true });
+
+            @as(*volatile u16, @ptrFromInt(virtq.notify_addr)).* = virtq.index;
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {

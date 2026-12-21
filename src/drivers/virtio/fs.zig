@@ -400,7 +400,7 @@ pub fn init() bool {
 
     const transport = common.VirtioPciTransport(VirtioFsDeviceConfig).new(&pci_dev);
     const virtio = common.Virtio(VirtioFsDeviceConfig)
-        .new(.{ .pci = transport }, (1 << 32), 2, mem.boottime_allocator.?) catch {
+        .new(.{ .pci = transport }, common.VIRTIO_F_VERSION_1, 2, mem.boottime_allocator.?) catch {
         log.fatal.print("virtio-fs: virtio init failed\n");
         return false;
     };

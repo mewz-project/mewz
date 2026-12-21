@@ -81,6 +81,9 @@ export fn bspEarlyInit(boot_magic: u32, boot_params: u32) align(16) callconv(.c)
     _ = wasi.memory_grow;
     _ = heap.sbrk;
 
+    if (param.params.isNetworkEnabled()) {
+        virtio_net.flush();
+    }
     x64.shutdown(0);
 }
 
