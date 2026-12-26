@@ -7,6 +7,7 @@ const param = @import("param.zig");
 const stream = @import("stream.zig");
 const timer = @import("timer.zig");
 const types = @import("wasi/types.zig");
+const x64 = @import("x64.zig");
 
 const ArrayList = std.array_list.Managed;
 
@@ -169,28 +170,25 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         net.setTxDefer(false);
         net.flush();
     }
-    var last_timeout_check_ns = timer.getMonotonicNanoSeconds();
     var socket_events: usize = 0;
 
     while (nevents == 0) {
         if (param.params.isNetworkEnabled()) {
-            const now = timer.getMonotonicNanoSeconds();
-            if (now -% last_timeout_check_ns >= 1_000_000) {
-                last_timeout_check_ns = now;
-                lwip.acquire().sys_check_timeouts();
-                lwip.release();
-                net.flush();
-            }
+            lwip.acquire().sys_check_timeouts();
+            lwip.release();
+            net.flush();
         }
 
-        for (subscriptions) |s| {
-            var sub = s orelse continue;
-            const event = sub.toEvent() orelse continue;
-            events[nevents] = event;
-            nevents += 1;
-            if (sub.isSocket()) {
-                socket_events += 1;
-            }
+        nevents = collectEvents(subscriptions, events, &socket_events);
+        if (nevents != 0) break;
+
+        const deadline_ns = nextIdleDeadlineNs(subscriptions);
+        x64.cli();
+        nevents = collectEvents(subscriptions, events, &socket_events);
+        if (nevents == 0) {
+            timer.haltArmed(deadline_ns);
+        } else {
+            x64.sti();
         }
     }
 
@@ -198,6 +196,48 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         net.setTxDefer(true);
     }
     return @as(i32, @intCast(nevents));
+}
+
+fn collectEvents(subscriptions: []?Subscription, events: []Event, socket_events: *usize) usize {
+    var nevents: usize = 0;
+    socket_events.* = 0;
+    for (subscriptions) |s| {
+        var sub = s orelse continue;
+        const event = sub.toEvent() orelse continue;
+        events[nevents] = event;
+        nevents += 1;
+        if (sub.isSocket()) {
+            socket_events.* += 1;
+        }
+    }
+    return nevents;
+}
+
+fn nextIdleDeadlineNs(subscriptions: []?Subscription) ?u64 {
+    const now = timer.getMonotonicNanoSeconds();
+    var deadline_ns: ?u64 = null;
+
+    for (subscriptions) |s| {
+        const sub = s orelse continue;
+        switch (sub.target) {
+            .clock => |clock| {
+                const candidate = now + clock.remainingNs();
+                deadline_ns = if (deadline_ns) |current| @min(current, candidate) else candidate;
+            },
+            else => {},
+        }
+    }
+
+    if (param.params.isNetworkEnabled()) {
+        const sleeptime_ms = lwip.acquire().sys_timeouts_sleeptime();
+        lwip.release();
+        if (timer.sleeptimeNsFromLwipMs(sleeptime_ms)) |sleeptime_ns| {
+            const candidate = now + sleeptime_ns;
+            deadline_ns = if (deadline_ns) |current| @min(current, candidate) else candidate;
+        }
+    }
+
+    return deadline_ns;
 }
 
 fn dumpSubscriptions(subscriptions: []?Subscription) void {

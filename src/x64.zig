@@ -123,6 +123,16 @@ pub fn sti() void {
     asm volatile ("sti");
 }
 
+pub fn hlt() void {
+    asm volatile ("hlt" ::: .{ .memory = true });
+}
+
+/// Enable interrupts and halt. STI delays recognition until after the next
+/// instruction, so an IRQ that arrives between STI and HLT still wakes HLT.
+pub fn stiHlt() void {
+    asm volatile ("sti; hlt" ::: .{ .memory = true });
+}
+
 pub fn xchg(addr: *u32, newval: u32) u32 {
     return asm volatile ("lock; xchgl (%[addr]), %[newval]"
         : [result] "={eax}" (-> u32),

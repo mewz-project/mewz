@@ -83,6 +83,12 @@ pub fn startMaskedPeriodicTimer(initial_count: u32) void {
     lapicw(TICR, initial_count);
 }
 
+pub fn startOneShot(vector: u8, initial_count: u32) void {
+    lapicw(TDCR, X1);
+    lapicw(TIMER, interrupt.T_IRQ0 + vector);
+    lapicw(TICR, initial_count);
+}
+
 pub fn stopTimer() void {
     lapicw(TIMER, MASKED);
     lapicw(TICR, 0);

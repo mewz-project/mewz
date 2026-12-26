@@ -10,23 +10,33 @@ const timer = @import("timer.zig");
 const util = @import("util.zig");
 const wasi = @import("wasi.zig");
 const types = @import("wasi/types.zig");
+const x64 = @import("x64.zig");
 
 const Stream = stream.Stream;
 
 fn waitForNetwork(waiter: *volatile sync.Waiter) void {
     net.setTxDefer(false);
     net.flush();
-    const interval_ns: u64 = 10_000_000;
-    var last_check_ns = timer.getMonotonicNanoSeconds();
     while (@atomicLoad(bool, &waiter.waiting, .seq_cst)) {
-        const now = timer.getMonotonicNanoSeconds();
-        if (now -% last_check_ns >= interval_ns) {
-            last_check_ns = now;
-            lwip.acquire().sys_check_timeouts();
-            lwip.release();
-            net.flush();
+        const sleeptime_ms = blk: {
+            const locked = lwip.acquire();
+            defer lwip.release();
+            locked.sys_check_timeouts();
+            break :blk locked.sys_timeouts_sleeptime();
+        };
+        net.flush();
+
+        const deadline_ns = if (timer.sleeptimeNsFromLwipMs(sleeptime_ms)) |sleeptime_ns|
+            timer.getMonotonicNanoSeconds() + sleeptime_ns
+        else
+            null;
+
+        x64.cli();
+        if (@atomicLoad(bool, &waiter.waiting, .seq_cst)) {
+            timer.haltArmed(deadline_ns);
+        } else {
+            x64.sti();
         }
-        asm volatile ("pause");
     }
 }
 
