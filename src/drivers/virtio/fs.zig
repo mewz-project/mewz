@@ -81,9 +81,8 @@ const VirtioFs = struct {
 
         const rq = self.requestq();
         rq.enqueue(chain[0..2]);
-        self.virtio.transport.notifyQueue(rq);
+        self.virtio.transport.notifyQueue(rq, false);
 
-        // Poll for completion by checking used ring directly
         var timeout: u32 = 0;
         while (rq.used.idx().* == rq.last_used_idx and timeout < 100_000_000) : (timeout += 1) {
             asm volatile ("pause");
@@ -400,7 +399,7 @@ pub fn init() bool {
 
     const transport = common.VirtioPciTransport(VirtioFsDeviceConfig).new(&pci_dev);
     const virtio = common.Virtio(VirtioFsDeviceConfig)
-        .new(.{ .pci = transport }, (1 << 32), 2, mem.boottime_allocator.?) catch {
+        .new(.{ .pci = transport }, (1 << 32), 0, 2, mem.boottime_allocator.?) catch {
         log.fatal.print("virtio-fs: virtio init failed\n");
         return false;
     };
