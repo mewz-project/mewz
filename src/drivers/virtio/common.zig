@@ -21,34 +21,13 @@ fn vringNeedEvent(event_idx: u16, new_idx: u16, old_idx: u16) bool {
     return (new_idx -% event_idx -% 1) < (new_idx -% old_idx);
 }
 
-const options = @import("options");
-
 fn notifySuppressed(virtq: *Virtqueue, force: bool) bool {
     if (force) return false;
-    if (comptime options.notify_force_kick) return false;
     asm volatile ("mfence" ::: .{ .memory = true });
     if (virtq.event_idx) {
-        if (comptime options.notify_idle_kick) {
-            if (virtq.used.idx().* == virtq.used.avail_event().* and virtq.avail.idx().* != virtq.used.idx().*) {
-                return false;
-            }
-        }
         return !vringNeedEvent(virtq.used.avail_event().*, virtq.avail.idx().*, virtq.last_checked_avail_idx);
     }
     return (virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) != 0;
-}
-
-pub const NotifyStats = struct {
-    kicks: [2]u64 = .{ 0, 0 },
-    skips: [2]u64 = .{ 0, 0 },
-};
-
-pub var notify_stats = NotifyStats{};
-
-fn noteNotify(index: u16, skipped: bool) void {
-    if (index > 1) return;
-    const slot = if (skipped) &notify_stats.skips[index] else &notify_stats.kicks[index];
-    _ = @atomicRmw(u64, slot, .Add, 1, .monotonic);
 }
 
 const Error = std.mem.Allocator.Error;
@@ -146,11 +125,6 @@ pub const Virtqueue = struct {
     free_desc_head_idx: u16,
 
     const Self = @This();
-
-    pub fn unnotifiedPending(self: *const Self) u16 {
-        if (!self.unnotified) return 0;
-        return self.avail.idx().* -% self.last_notified_avail_idx;
-    }
 
     fn new(index: u16, queue_size: u16, event_idx: bool, allocator: Allocator) Error!Self {
         const desc_slice = try allocator.alignedAlloc(VirtqDesc, std.mem.Alignment.fromByteUnits(16), queue_size * @sizeOf(VirtqDesc));
@@ -653,14 +627,12 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue, force: bool) void {
             if (!virtq.unnotified) return;
             if (notifySuppressed(virtq, force)) {
-                noteNotify(virtq.index, true);
                 if (virtq.event_idx) {
                     virtq.last_checked_avail_idx = virtq.avail.idx().*;
                 }
                 return;
             }
 
-            noteNotify(virtq.index, false);
             self.write(Reg.QUEUE_NOTIFY, virtq.index);
 
             const avail_idx = virtq.avail.idx().*;
@@ -800,14 +772,12 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue, force: bool) void {
             if (!virtq.unnotified) return;
             if (notifySuppressed(virtq, force)) {
-                noteNotify(virtq.index, true);
                 if (virtq.event_idx) {
                     virtq.last_checked_avail_idx = virtq.avail.idx().*;
                 }
                 return;
             }
 
-            noteNotify(virtq.index, false);
             self.common_config.queue_select = virtq.index;
             const offset = self.notify_off_multiplier * self.common_config.queue_notify_off;
             const addr = self.notify + @as(usize, @intCast(offset));

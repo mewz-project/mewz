@@ -1,6 +1,5 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const options = @import("options");
 
 const heap = @import("heap.zig");
 const idle = @import("idle.zig");
@@ -321,11 +320,7 @@ pub const Socket = struct {
 };
 
 fn afterSend() void {
-    if (comptime std.mem.eql(u8, options.tx_policy, "p2")) {
-        idle.drive();
-    } else {
-        virito_net.flushPendingTx();
-    }
+    virito_net.flushPendingTx();
 }
 
 fn wasiToLwipAddressType(t: wasi.AddressFamily) u8 {

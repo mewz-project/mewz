@@ -13,10 +13,6 @@ const BuildParams = struct {
     guest_args: ?[]const u8 = undefined,
     is_test: bool = undefined,
     log_level: []const u8 = undefined,
-    tx_policy: []const u8 = undefined,
-    notify_diag: bool = undefined,
-    notify_force_kick: bool = undefined,
-    notify_idle_kick: bool = undefined,
 
     const Self = @This();
 
@@ -71,34 +67,6 @@ const BuildParams = struct {
             params.is_test = false;
         }
 
-        const tx_policy_option = b.option([]const u8, "tx-policy", "send-side policy: p2 or p4");
-        if (tx_policy_option) |p| {
-            params.tx_policy = p;
-        } else {
-            params.tx_policy = "p4";
-        }
-
-        const notify_diag_option = b.option(bool, "notify-diag", "print virtqueue counters once per second");
-        if (notify_diag_option) |d| {
-            params.notify_diag = d;
-        } else {
-            params.notify_diag = false;
-        }
-
-        const notify_force_kick_option = b.option(bool, "notify-force-kick", "never suppress virtqueue kicks");
-        if (notify_force_kick_option) |d| {
-            params.notify_force_kick = d;
-        } else {
-            params.notify_force_kick = false;
-        }
-
-        const notify_idle_kick_option = b.option(bool, "notify-idle-kick", "kick EVENT_IDX when the device published idle and avail moved");
-        if (notify_idle_kick_option) |d| {
-            params.notify_idle_kick = d;
-        } else {
-            params.notify_idle_kick = false;
-        }
-
         return params;
     }
 
@@ -107,10 +75,6 @@ const BuildParams = struct {
 
         options.addOption(bool, "is_test", self.is_test);
         options.addOption([]const u8, "log_level", self.log_level);
-        options.addOption([]const u8, "tx_policy", self.tx_policy);
-        options.addOption(bool, "notify_diag", self.notify_diag);
-        options.addOption(bool, "notify_force_kick", self.notify_force_kick);
-        options.addOption(bool, "notify_idle_kick", self.notify_idle_kick);
 
         if (self.obj_path) |_| {
             options.addOption(bool, "has_wasm", true);
@@ -130,10 +94,6 @@ const BuildParams = struct {
 
 pub fn build(b: *Build) !void {
     const params = BuildParams.new(b);
-    if (!std.mem.eql(u8, params.tx_policy, "p2") and !std.mem.eql(u8, params.tx_policy, "p4")) {
-        std.debug.print("tx-policy must be p2 or p4\n", .{});
-        return error.InvalidTxPolicy;
-    }
     const options = params.setOptions(b);
 
     const optimize = b.standardOptimizeOption(.{});

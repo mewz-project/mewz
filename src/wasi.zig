@@ -16,7 +16,6 @@ const guest = @import("wasi/guest.zig");
 const args = @import("args.zig");
 const vfs = @import("vfs.zig");
 const x64 = @import("x64.zig");
-const idle = @import("idle.zig");
 
 const Stream = stream.Stream;
 const WasiError = types.WasiError;
@@ -432,7 +431,6 @@ pub export fn poll_oneoff(
 
 pub export fn proc_exit(status: i32) callconv(.c) void {
     log.debug.printf("WASI proc_exit: {d}\n", .{status});
-    idle.printStats();
 
     x64.shutdown(@as(u16, @intCast(status)));
 }
