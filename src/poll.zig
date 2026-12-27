@@ -1,9 +1,12 @@
 const std = @import("std");
 const heap = @import("heap.zig");
+const idle = @import("idle.zig");
 const log = @import("log.zig");
+const param = @import("param.zig");
 const stream = @import("stream.zig");
 const timer = @import("timer.zig");
 const types = @import("wasi/types.zig");
+const x64 = @import("x64.zig");
 
 const ArrayList = std.array_list.Managed;
 
@@ -70,7 +73,6 @@ const Target = union(enum) {
 pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscriptions: i32) i32 {
     var nevents: usize = 0;
     const n = @as(usize, @intCast(nsubscriptions));
-    // FIXME: Can we avoid allocating this?
     var subscriptions = heap.runtime_allocator.alloc(?Subscription, n) catch @panic("failed to allocate memory for subscriptions: out of memory");
     var clock_timers = ArrayList(*Timer).init(heap.runtime_allocator);
 
@@ -155,16 +157,57 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         }
     }
 
+    if (param.params.isNetworkEnabled()) {
+        idle.drive();
+    }
+
     while (nevents == 0) {
-        for (subscriptions) |s| {
-            var sub = s orelse continue;
-            const event = sub.toEvent() orelse continue;
-            events[nevents] = event;
-            nevents += 1;
+        nevents = collectEvents(subscriptions, events);
+        if (nevents != 0) break;
+
+        const deadline_ns = pollIdleDeadlineNs(subscriptions);
+        x64.cli();
+        if (param.params.isNetworkEnabled()) {
+            idle.drive();
+        }
+        nevents = collectEvents(subscriptions, events);
+        if (nevents == 0) {
+            idle.park(deadline_ns);
+        } else {
+            x64.sti();
         }
     }
 
     return @as(i32, @intCast(nevents));
+}
+
+fn collectEvents(subscriptions: []?Subscription, events: []Event) usize {
+    var nevents: usize = 0;
+    for (subscriptions) |s| {
+        var sub = s orelse continue;
+        const event = sub.toEvent() orelse continue;
+        events[nevents] = event;
+        nevents += 1;
+    }
+    return nevents;
+}
+
+fn pollIdleDeadlineNs(subscriptions: []?Subscription) ?u64 {
+    const now = timer.getMonotonicNanoSeconds();
+    var wasi_deadline: ?u64 = null;
+
+    for (subscriptions) |s| {
+        const sub = s orelse continue;
+        switch (sub.target) {
+            .clock => |clock| {
+                const candidate = now + clock.remainingNs();
+                wasi_deadline = if (wasi_deadline) |current| @min(current, candidate) else candidate;
+            },
+            else => {},
+        }
+    }
+
+    return idle.mergeIdleDeadlineNs(wasi_deadline);
 }
 
 fn dumpSubscriptions(subscriptions: []?Subscription) void {

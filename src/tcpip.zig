@@ -1,11 +1,12 @@
-const Allocator = @import("std").mem.Allocator;
+const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const heap = @import("heap.zig");
+const idle = @import("idle.zig");
 const log = @import("log.zig");
 const stream = @import("stream.zig");
 const sync = @import("sync.zig");
 const lwip = @import("lwip.zig");
-const net = @import("drivers/virtio/net.zig");
 const util = @import("util.zig");
 const virito_net = @import("drivers/virtio/net.zig");
 const wasi = @import("wasi.zig");
@@ -112,7 +113,7 @@ pub const Socket = struct {
         lwip.acquire().lwip_accept(pcb);
         lwip.release();
 
-        self.waiter.wait();
+        idle.wait(&self.waiter);
 
         return self.accept();
     }
@@ -138,29 +139,31 @@ pub const Socket = struct {
 
         self.waiter.setWait();
         self.buffer.release();
-        self.waiter.wait();
+        idle.wait(&self.waiter);
         return self.read(buffer);
     }
 
     pub fn send(self: *Self, buffer: []u8) Error!usize {
         const locked_lwip = lwip.acquire();
-        defer lwip.release();
 
         const pcb = @as(*anyopaque, @ptrFromInt(self.pcb_addr));
 
         const len = @min(buffer.len, locked_lwip.lwip_tcp_sndbuf(pcb));
 
         if (len == 0) {
-            net.flush();
+            lwip.release();
+            afterSend();
             return Error.Again;
         }
 
         const err = locked_lwip.lwip_send(pcb, buffer.ptr, len);
+        lwip.release();
         if (err < 0) {
             log.warn.printf("lwip_send failed: {d}\n", .{err});
             return Error.Failed;
         }
 
+        afterSend();
         return len;
     }
 
@@ -173,7 +176,10 @@ pub const Socket = struct {
         if (err != 0) {
             return Error.Failed;
         }
-        self.waiter.wait();
+        idle.wait(&self.waiter);
+        if (!self.is_connected) {
+            return Error.Failed;
+        }
 
         return;
     }
@@ -187,7 +193,6 @@ pub const Socket = struct {
         const read_flag: i32 = if (read_close) 1 else 0;
         const write_flag: i32 = if (write_close) 1 else 0;
 
-        // ensure releasing pcb and unsetting fd are done atomically
         const locked_lwip = lwip.acquire();
         defer lwip.release();
 
@@ -212,7 +217,6 @@ pub const Socket = struct {
 
     pub fn close(self: *Self) Error!void {
         if (!self.alreadyClosed()) {
-            // ensure releasing pcb and unsetting fd are done atomically
             const locked_lwip = lwip.acquire();
             defer lwip.release();
 
@@ -225,7 +229,7 @@ pub const Socket = struct {
             locked_lwip.lwip_unset_fd(@as(*anyopaque, @ptrFromInt(self.pcb_addr)));
         }
 
-        self.waiter.waiting = false;
+        @atomicStore(bool, &self.waiter.waiting, false, .seq_cst);
         self.is_connected = false;
 
         self.buffer.acquire().deinit(heap.runtime_allocator);
@@ -313,6 +317,10 @@ pub const Socket = struct {
     }
 };
 
+fn afterSend() void {
+    virito_net.flushPendingTx();
+}
+
 fn wasiToLwipAddressType(t: wasi.AddressFamily) u8 {
     switch (t) {
         wasi.AddressFamily.INET4 => return 0,
@@ -390,7 +398,7 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
     dns_waiter.setWait();
 
     lwip.release();
-    dns_waiter.wait();
+    idle.wait(&dns_waiter);
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();
@@ -423,15 +431,13 @@ export fn socketPush(fd: i32, ptr: [*]u8, len: usize) i32 {
 }
 
 export fn notifyAccepted(pcb: *anyopaque, fd: i32) callconv(.c) ?*i32 {
-    // unset waiter
     const s = stream.fd_table.get(fd) orelse @panic("notifyAccepted: invalid fd");
     var socket = switch (s.*) {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyAccepted: invalid fd"),
     };
-    socket.waiter.waiting = false;
+    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
 
-    // create new socket
     var new_socket = Socket.newFromPcb(pcb, heap.runtime_allocator) catch return null;
     new_socket.is_connected = true;
     const new_fd = stream.fd_table.set(Stream{ .socket = new_socket }) catch return null;
@@ -441,8 +447,6 @@ export fn notifyAccepted(pcb: *anyopaque, fd: i32) callconv(.c) ?*i32 {
     return &set_socket.*.fd;
 }
 
-// This function is called when in the lwIP receive callback.
-// It notifies the socket that data is available by setting the waiter.
 export fn notifyReceived(fd: i32) callconv(.c) void {
     const s = stream.fd_table.get(fd) orelse @panic("notifyConnected: invalid fd");
     var socket = switch (s.*) {
@@ -450,9 +454,7 @@ export fn notifyReceived(fd: i32) callconv(.c) void {
         else => @panic("notifyReceived: invalid fd"),
     };
 
-    // This function is called from the interrupt handler,
-    // so we don't need to make it atomic.
-    socket.waiter.waiting = false;
+    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
 }
 
 export fn notifyConnected(fd: i32) callconv(.c) void {
@@ -462,36 +464,34 @@ export fn notifyConnected(fd: i32) callconv(.c) void {
         else => @panic("notifyConnected: invalid fd"),
     };
     socket.is_connected = true;
-    socket.waiter.waiting = false;
+    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
 }
 
 export fn notifyClosed(fd: i32) callconv(.c) void {
-    // if the socket is already closed, just return
     const s = stream.fd_table.get(fd) orelse return;
     var socket = switch (s.*) {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyClosed: invalid fd"),
     };
     socket.is_connected = false;
-    socket.waiter.waiting = false;
+    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
 }
 
 export fn notifyError(fd: i32, err: i32) callconv(.c) void {
     _ = err;
 
-    // if the socket is already closed, just return
     const s = stream.fd_table.get(fd) orelse return;
     var socket = switch (s.*) {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyError: invalid fd"),
     };
 
-    socket.waiter.waiting = false;
+    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
     socket.is_connected = false;
     socket.is_read_shutdown = true;
     socket.is_write_shutdown = true;
 }
 
 export fn notifyDnsComplete() callconv(.c) void {
-    dns_waiter.waiting = false;
+    @atomicStore(bool, &dns_waiter.waiting, false, .seq_cst);
 }

@@ -46,16 +46,6 @@ pub const Waiter = struct {
         @atomicStore(bool, &self.waiting, true, builtin.AtomicOrder.seq_cst);
     }
 
-    pub fn wait(self: *volatile Self) void {
-        while (true) {
-            while (self.waiting) {}
-            if (!@atomicLoad(bool, &self.waiting, builtin.AtomicOrder.seq_cst)) {
-                break;
-            }
-        }
-
-        return;
-    }
 };
 
 var ncli: u32 = 0;
