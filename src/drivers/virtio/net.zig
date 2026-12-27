@@ -1,8 +1,7 @@
+const std = @import("std");
 const common = @import("common.zig");
-const heap = @import("../../heap.zig");
 const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
-const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
@@ -11,7 +10,11 @@ const PACKET_MAX_LEN = 2048;
 
 pub var virtio_net: ?*VirtioNet = null;
 
+var irq_drive: *const fn () void = &noopIrqDrive;
+
 extern fn rx_recv(data: *u8, len: u16) void;
+
+fn noopIrqDrive() void {}
 
 const VirtioNetDeviceFeature = enum(u64) {
     VIRTIO_NET_F_CSUM = 1 << 0,
@@ -59,7 +62,6 @@ const VirtioNet = struct {
 
     mac_addr: [6]u8,
 
-    tx_ring_index: usize,
     tx_ring: []u8,
     rx_ring: []u8,
 
@@ -74,13 +76,14 @@ const VirtioNet = struct {
         var self = Self{
             .virtio = virtio,
             .mac_addr = mac_addr,
-            .tx_ring_index = 0,
             .tx_ring = undefined,
             .rx_ring = undefined,
         };
 
-        const tx_ring_len = @as(usize, @intCast(self.transmitq().num_descs));
-        const rx_ring_len = @as(usize, @intCast(self.receiveq().num_descs));
+        const tq = self.transmitq();
+        const rq = self.receiveq();
+        const tx_ring_len = @as(usize, @intCast(tq.num_descs));
+        const rx_ring_len = @as(usize, @intCast(rq.num_descs));
         self.tx_ring = mem.boottime_allocator.?.alloc(u8, tx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net tx ring alloc failed");
         self.rx_ring = mem.boottime_allocator.?.alloc(u8, rx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net rx ring alloc failed");
 
@@ -91,11 +94,22 @@ const VirtioNet = struct {
                 .type = common.VirtqDescBufferType.WritableFromDevice,
             };
             var chain = [1]common.VirtqDescBuffer{desc_buf};
-            self.receiveq().enqueue(chain[0..1]);
-            self.virtio.transport.notifyQueue(self.receiveq());
+            rq.enqueue(chain[0..1]);
+            self.virtio.transport.notifyQueue(rq, false);
         }
 
-        self.transmitq().avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        if (tq.event_idx) {
+            tq.avail.flags().* = 0;
+            tq.avail.used_event().* = 0xFFFF;
+        } else {
+            tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        }
+
+        if (rq.event_idx) {
+            rq.avail.flags().* = 0;
+            rq.avail.used_event().* = 0;
+            asm volatile ("mfence" ::: .{ .memory = true });
+        }
 
         return self;
     }
@@ -114,9 +128,18 @@ const VirtioNet = struct {
     ) void {
         @setRuntimeSafety(false);
 
-        const idx = self.tx_ring_index % self.transmitq().num_descs;
-        const base = @intFromPtr(&self.tx_ring[idx * PACKET_MAX_LEN]);
-        defer self.tx_ring_index +%= 1;
+        const tq = self.transmitq();
+        while (tq.num_free_descs == 0) {
+            if (tq.popUsedOne() == null) {
+                self.virtio.transport.notifyQueue(tq, true);
+                asm volatile ("pause");
+            } else if (tq.event_idx) {
+                tq.avail.used_event().* = tq.last_used_idx;
+            }
+        }
+
+        const idx = tq.free_desc_head_idx;
+        const base = @intFromPtr(&self.tx_ring[@as(usize, idx) * PACKET_MAX_LEN]);
 
         const header = @as(*Header, @ptrFromInt(base));
         header.* = Header{
@@ -138,23 +161,20 @@ const VirtioNet = struct {
             .type = common.VirtqDescBufferType.ReadonlyFromDevice,
         }};
 
-        self.transmitq().enqueue(desc_buf[0..1]);
+        tq.enqueue(desc_buf[0..1]);
 
-        if (self.transmitq().not_notified_num_descs > self.transmitq().num_descs / 2) {
-            self.virtio.transport.notifyQueue(self.transmitq());
+        if (tq.unnotified) {
+            const posted = tq.avail.idx().* -% tq.last_notified_avail_idx;
+            if (posted > tq.num_descs / 2 or posted == 0) {
+                self.virtio.transport.notifyQueue(tq, false);
+            }
         }
     }
 
-    pub fn receive(self: *Self) void {
-        const isr = self.virtio.transport.ackInterrupt() orelse return;
-        if (isr.isQueue()) {
-            lwip.acquire().sys_check_timeouts();
-            lwip.release();
-
-            const rq = self.receiveq();
+    fn drainUsedRx(self: *Self) void {
+        const rq = self.receiveq();
+        while (true) {
             while (rq.last_used_idx != rq.used.idx().*) {
-                // Each packet is contained in a single descriptor,
-                // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
                 const used_elem = rq.popUsedOne() orelse continue;
                 const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
                 const packet_buf = buf[@sizeOf(Header)..];
@@ -168,9 +188,14 @@ const VirtioNet = struct {
                 }})[0..1]);
             }
 
-            if (rq.not_notified_num_descs > rq.num_descs / 2) {
-                self.virtio.transport.notifyQueue(self.receiveq());
-            }
+            if (!rq.event_idx) break;
+            rq.avail.used_event().* = rq.last_used_idx;
+            asm volatile ("mfence" ::: .{ .memory = true });
+            if (rq.last_used_idx == rq.used.idx().*) break;
+        }
+
+        if (rq.unnotified) {
+            self.virtio.transport.notifyQueue(rq, false);
         }
     }
 };
@@ -202,12 +227,17 @@ fn findDevice() ?Transport {
     return null;
 }
 
+pub fn setIrqDrive(callback: *const fn () void) void {
+    irq_drive = callback;
+}
+
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
-    // TODO: VIRTIO_F_VERSION_1
+    const required_features = common.VIRTIO_F_VERSION_1 | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC);
+    const optional_features = common.VIRTIO_F_RING_EVENT_IDX;
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(transport, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, required_features, optional_features, 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
@@ -218,10 +248,59 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    virtio_net.?.receive();
+    irq_drive();
 }
 
-pub fn flush() void {
+pub fn drainRx() void {
     const dev = virtio_net orelse return;
-    dev.virtio.transport.notifyQueue(dev.transmitq());
+    _ = dev.virtio.transport.ackInterrupt();
+    dev.drainUsedRx();
+}
+
+pub fn flushPendingTx() void {
+    const dev = virtio_net orelse return;
+    const tq = dev.transmitq();
+    if (!tq.unnotified) return;
+    dev.virtio.transport.notifyQueue(tq, false);
+}
+
+pub const QueueSnap = struct {
+    rx_last_used: u16,
+    rx_used: u16,
+    rx_avail: u16,
+    rx_pending: u16,
+    rx_used_event: u16,
+    rx_avail_event: u16,
+    tx_last_used: u16,
+    tx_used: u16,
+    tx_avail: u16,
+    tx_pending: u16,
+    tx_free: u16,
+    tx_used_event: u16,
+    tx_avail_event: u16,
+    rx_last_notified: u16,
+    tx_last_notified: u16,
+};
+
+pub fn snapshot() ?QueueSnap {
+    const dev = virtio_net orelse return null;
+    const rq = dev.receiveq();
+    const tq = dev.transmitq();
+    return .{
+        .rx_last_used = rq.last_used_idx,
+        .rx_used = rq.used.idx().*,
+        .rx_avail = rq.avail.idx().*,
+        .rx_pending = rq.unnotifiedPending(),
+        .rx_used_event = rq.avail.used_event().*,
+        .rx_avail_event = rq.used.avail_event().*,
+        .tx_last_used = tq.last_used_idx,
+        .tx_used = tq.used.idx().*,
+        .tx_avail = tq.avail.idx().*,
+        .tx_pending = tq.unnotifiedPending(),
+        .tx_free = tq.num_free_descs,
+        .tx_used_event = tq.avail.used_event().*,
+        .tx_avail_event = tq.used.avail_event().*,
+        .rx_last_notified = rq.last_notified_avail_idx,
+        .tx_last_notified = tq.last_notified_avail_idx,
+    };
 }

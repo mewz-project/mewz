@@ -14,6 +14,7 @@ const pci = @import("pci.zig");
 const picirq = @import("picirq.zig");
 const stream = @import("stream.zig");
 const tcpip = @import("tcpip.zig");
+const idle = @import("idle.zig");
 const timer = @import("timer.zig");
 const util = @import("util.zig");
 const bootinfo = @import("bootinfo.zig");
@@ -51,6 +52,7 @@ export fn bspEarlyInit(boot_magic: u32, boot_params: u32) align(16) callconv(.c)
     virtio_mmio.init();
     if (param.params.isNetworkEnabled()) {
         virtio_net.init();
+        virtio_net.setIrqDrive(idle.drive);
     }
     vfs.init();
 
@@ -81,6 +83,7 @@ export fn bspEarlyInit(boot_magic: u32, boot_params: u32) align(16) callconv(.c)
     _ = wasi.memory_grow;
     _ = heap.sbrk;
 
+    idle.printStats();
     x64.shutdown(0);
 }
 
