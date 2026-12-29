@@ -20,7 +20,7 @@ pub const IpAddr = extern struct {
 
 pub const Socket = struct {
     // null after lwIP has freed the pcb or taken over closing it. Use lockPcb() to access it.
-    pcb: ?*lwip.UnlockedPcb,
+    pcb: ?*lwip.Pcb,
     state: sync.SpinLock(State),
     fd: i32 = -1,
     flags: u16 = 0,
@@ -75,7 +75,7 @@ pub const Socket = struct {
 
     // Take the lwIP lock and return the pcb, or null without the lock if there is no pcb.
     // lwIP can free the pcb in an interrupt, so do not use it after unlock().
-    fn lockPcb(self: *Self) ?*lwip.Pcb {
+    fn lockPcb(self: *Self) ?*lwip.LockedPcb {
         _ = lwip.acquire();
         if (self.pcb) |pcb| {
             return pcb.assumeLocked();
@@ -97,7 +97,7 @@ pub const Socket = struct {
         return ret;
     }
 
-    pub fn newFromPcb(pcb: *lwip.UnlockedPcb, allocator: Allocator) Allocator.Error!Self {
+    pub fn newFromPcb(pcb: *lwip.Pcb, allocator: Allocator) Allocator.Error!Self {
         const state = try State.new(.connected, allocator);
         const ret = Self{
             .pcb = pcb,
@@ -444,7 +444,7 @@ export fn socketPush(fd: i32, ptr: [*]u8, len: usize) i32 {
     return 0;
 }
 
-export fn notifyAccepted(pcb: *lwip.UnlockedPcb) callconv(.c) ?*i32 {
+export fn notifyAccepted(pcb: *lwip.Pcb) callconv(.c) ?*i32 {
     // create new socket
     const new_socket = Socket.newFromPcb(pcb, heap.runtime_allocator) catch return null;
     const new_fd = stream.fd_table.set(Stream{ .socket = new_socket }) catch return null;
