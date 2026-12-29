@@ -187,7 +187,6 @@ pub const Socket = struct {
         const locked_lwip = lwip.acquire();
         defer lwip.release();
 
-        // lwIP can free the pcb in an interrupt, so check this with the lock held.
         if (self.alreadyClosed()) {
             return;
         }
@@ -217,7 +216,6 @@ pub const Socket = struct {
             const locked_lwip = lwip.acquire();
             defer lwip.release();
 
-            // lwIP can free the pcb in an interrupt, so check this with the lock held.
             if (!self.alreadyClosed()) {
                 const pcb = @as(*anyopaque, @ptrFromInt(self.pcb_addr));
                 const err = locked_lwip.lwip_tcp_close(pcb);
