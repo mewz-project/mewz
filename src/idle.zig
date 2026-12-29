@@ -18,19 +18,18 @@ fn park(deadline_ns: ?u64) void {
     lapic.stopTimer();
 }
 
-// Sleep until cond.isReady() returns true.
-// isReady() is called with interrupts disabled, so that a wakeup is not lost between the check
+// isReady is called with interrupts disabled, so that a wakeup is not lost between the check
 // and hlt. It must not block.
-// cond.deadlineNs() returns the monotonic time to check again at, or null if there is none.
-pub fn waitUntil(cond: anytype) void {
+// deadline_ns is the monotonic time to check again at, even if there is no interrupt.
+pub fn waitUntil(comptime isReady: anytype, args: anytype, deadline_ns: ?u64) void {
     while (true) {
         x64.cli();
         tcpip.processPending();
-        if (cond.isReady()) {
+        if (@call(.auto, isReady, args)) {
             x64.sti();
             return;
         }
-        park(mergeIdleDeadlineNs(cond.deadlineNs()));
+        park(mergeIdleDeadlineNs(deadline_ns));
     }
 }
 

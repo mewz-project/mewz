@@ -716,8 +716,8 @@ pub export fn sock_getpeeraddr(fd: i32, ip_iovec_addr: i32, type_addr: i32, port
         else => return WasiError.BADF,
     };
 
-    const remote_ip = socket.getRemoteAddr();
-    const remote_port = socket.getRemotePort();
+    const remote_ip = socket.getRemoteAddr() catch return WasiError.NOTCONN;
+    const remote_port = socket.getRemotePort() catch return WasiError.NOTCONN;
 
     const ip_iovec = @as(*IoVec, @ptrFromInt(@as(usize, @intCast(ip_iovec_addr)) + linear_memory_offset));
     if (ip_iovec.buf_len < 4) {
@@ -803,8 +803,8 @@ pub export fn sock_getlocaladdr(fd: i32, ip_iovec_addr: i32, type_addr: i32, por
         else => return WasiError.BADF,
     };
 
-    const local_ip = socket.getLocalAddr();
-    const local_port = socket.getLocalPort();
+    const local_ip = socket.getLocalAddr() catch return WasiError.NOTCONN;
+    const local_port = socket.getLocalPort() catch return WasiError.NOTCONN;
 
     const ip_iovec = @as(*IoVec, @ptrFromInt(@as(usize, @intCast(ip_iovec_addr)) + linear_memory_offset));
     if (ip_iovec.buf_len < 4) {

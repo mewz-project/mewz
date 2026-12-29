@@ -157,30 +157,16 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
     }
 
     if (nevents == 0) {
-        var cond = PollCondition{ .subscriptions = subscriptions, .events = events };
-        idle.waitUntil(&cond);
-        nevents = cond.nevents;
+        idle.waitUntil(hasEvents, .{ subscriptions, events, &nevents }, earliestClockDeadlineNs(subscriptions));
     }
 
     return @as(i32, @intCast(nevents));
 }
 
-const PollCondition = struct {
-    subscriptions: []?Subscription,
-    events: []Event,
-    nevents: usize = 0,
-
-    const Self = @This();
-
-    pub fn isReady(self: *Self) bool {
-        self.nevents = collectEvents(self.subscriptions, self.events);
-        return self.nevents != 0;
-    }
-
-    pub fn deadlineNs(self: *const Self) ?u64 {
-        return earliestClockDeadlineNs(self.subscriptions);
-    }
-};
+fn hasEvents(subscriptions: []?Subscription, events: []Event, nevents: *usize) bool {
+    nevents.* = collectEvents(subscriptions, events);
+    return nevents.* != 0;
+}
 
 fn collectEvents(subscriptions: []?Subscription, events: []Event) usize {
     var nevents: usize = 0;

@@ -154,6 +154,8 @@ const VirtioNet = struct {
     fn drainUsedRx(self: *Self) void {
         const rq = self.receiveq();
         while (rq.last_used_idx != rq.used.idx().*) {
+            // Each packet is contained in a single descriptor,
+            // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
             const used_elem = rq.popUsedOne() orelse continue;
             const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
             const packet_buf = buf[@sizeOf(Header)..];
@@ -203,6 +205,7 @@ fn findDevice() ?Transport {
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
+    // TODO: VIRTIO_F_VERSION_1
     const virtio = common.Virtio(VirtioNetDeviceConfig)
         .new(transport, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
