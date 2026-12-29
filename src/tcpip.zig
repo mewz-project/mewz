@@ -24,8 +24,6 @@ pub const Socket = struct {
     state: sync.SpinLock(State),
     fd: i32 = -1,
     flags: u16 = 0,
-    is_read_shutdown: bool = false,
-    is_write_shutdown: bool = false,
 
     const Self = @This();
 
@@ -41,11 +39,12 @@ pub const Socket = struct {
         failed,
     };
 
-    // What the lwIP callbacks change in an interrupt.
     // A listening socket has the file descriptors of the new connections in the buffer.
     const State = struct {
         buffer: util.RingBuffer,
         connection: Connection,
+        is_read_shutdown: bool = false,
+        is_write_shutdown: bool = false,
 
         fn new(connection: Connection, allocator: Allocator) Allocator.Error!*State {
             const state = try heap.runtime_allocator.create(State);
@@ -209,14 +208,17 @@ pub const Socket = struct {
             return Error.Failed;
         }
 
+        const state = self.state.acquire();
+        defer self.state.release();
+
         if (read_close) {
-            self.is_read_shutdown = true;
+            state.is_read_shutdown = true;
         }
         if (write_close) {
-            self.is_write_shutdown = true;
+            state.is_write_shutdown = true;
         }
 
-        if (self.is_read_shutdown and self.is_write_shutdown) {
+        if (state.is_read_shutdown and state.is_write_shutdown) {
             pcb.lwip_unset_fd();
             self.pcb = null;
         }
