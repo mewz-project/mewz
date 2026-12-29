@@ -252,7 +252,6 @@ err_t lwip_connect(struct tcp_pcb *pcb, u8_t ip[4], int port) {
   }
   IP4_ADDR(ipaddr, ip[0], ip[1], ip[2], ip[3]);
 
-  tcp_err(pcb, error_callback);
   return tcp_connect(pcb, ipaddr, port, connect_callback);
 }
 
