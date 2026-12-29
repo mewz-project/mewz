@@ -7,7 +7,7 @@ const timer = @import("timer.zig");
 const lapic = @import("lapic.zig");
 const x64 = @import("x64.zig");
 
-pub fn park(deadline_ns: ?u64) void {
+fn park(deadline_ns: ?u64) void {
     if (deadline_ns) |deadline| {
         const now = timer.getMonotonicNanoSeconds();
         if (deadline <= now) {
@@ -20,21 +20,39 @@ pub fn park(deadline_ns: ?u64) void {
     lapic.stopTimer();
 }
 
-pub fn wait(waiter: *volatile sync.Waiter) void {
+// Sleep until cond.isReady() returns true.
+// isReady() is called with interrupts disabled, so that a wakeup is not lost between the check
+// and hlt. It must not block.
+// cond.deadlineNs() returns the monotonic time to check again at, or null if there is none.
+pub fn waitUntil(cond: anytype) void {
     while (true) {
-        tcpip.processPending();
-        if (!@atomicLoad(bool, &waiter.waiting, builtin.AtomicOrder.seq_cst)) break;
         x64.cli();
         tcpip.processPending();
-        if (!@atomicLoad(bool, &waiter.waiting, builtin.AtomicOrder.seq_cst)) {
+        if (cond.isReady()) {
             x64.sti();
-            break;
+            return;
         }
-        park(lwipIdleDeadlineNs());
+        park(mergeIdleDeadlineNs(cond.deadlineNs()));
     }
 }
 
-pub fn mergeIdleDeadlineNs(wasi_deadline_ns: ?u64) ?u64 {
+const WaiterCondition = struct {
+    waiter: *volatile sync.Waiter,
+
+    pub fn isReady(self: *const @This()) bool {
+        return !@atomicLoad(bool, &self.waiter.waiting, builtin.AtomicOrder.seq_cst);
+    }
+
+    pub fn deadlineNs(_: *const @This()) ?u64 {
+        return null;
+    }
+};
+
+pub fn wait(waiter: *volatile sync.Waiter) void {
+    waitUntil(&WaiterCondition{ .waiter = waiter });
+}
+
+fn mergeIdleDeadlineNs(wasi_deadline_ns: ?u64) ?u64 {
     var deadline = wasi_deadline_ns;
     if (param.params.isNetworkEnabled()) {
         if (lwipIdleDeadlineNs()) |lwip_deadline| {
