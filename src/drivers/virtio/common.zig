@@ -199,6 +199,9 @@ pub const Virtqueue = struct {
         self.avail.idx().* +%= 1;
     }
 
+    // Return the descriptor chain specified by used ring,
+    // but null if there is no used descriptor.
+    // And prepend the descriptors to the free descriptor list.
     pub fn popUsed(self: *Self, allocator: ?Allocator) Error!?UsedRing.Chain {
         if (self.used.idx().* == self.last_used_idx) {
             return null;
@@ -231,6 +234,7 @@ pub const Virtqueue = struct {
 
         const desc_list = try allocator.?.alloc(VirtqDescBuffer, num_descs);
 
+        // retrive buffer from descriptor chain
         desc_idx = @as(u16, @intCast(used_elem.id));
         for (desc_list) |*desc_buf| {
             const desc: *volatile VirtqDesc = &self.desc[desc_idx];
@@ -277,6 +281,7 @@ pub const Virtqueue = struct {
         return used_elem;
     }
 
+    // retrieveFromUsedDesc retrieves the data from the used descriptor chain
     pub fn retrieveFromUsedDesc(self: *Self, chain: UsedRing.Chain, allocator: Allocator) Error![]u8 {
         _ = self;
         const total_len = chain.total_len;
@@ -287,6 +292,7 @@ pub const Virtqueue = struct {
         for (chain.desc_list.?, 0..) |desc_buf, i| {
             const buf = @as([*]u8, @ptrFromInt(@as(usize, @intCast(desc_buf.addr))));
 
+            // the last buffer's length may be less than desc_buf.len
             if (i == chain.desc_list.?.len - 1) {
                 @memcpy(total_buf[offset..], buf[0..remaining_len]);
                 break;

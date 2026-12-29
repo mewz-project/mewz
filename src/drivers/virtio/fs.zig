@@ -83,6 +83,7 @@ const VirtioFs = struct {
         rq.enqueue(chain[0..2]);
         self.virtio.transport.notifyQueue(rq, false);
 
+        // Poll for completion by checking used ring directly
         var timeout: u32 = 0;
         while (rq.used.idx().* == rq.last_used_idx and timeout < 100_000_000) : (timeout += 1) {
             asm volatile ("pause");

@@ -4,16 +4,13 @@ const log = @import("../../log.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
+const tcpip = @import("../../tcpip.zig");
 
 const PACKET_MAX_LEN = 2048;
 
 pub var virtio_net: ?*VirtioNet = null;
 
-var irq_drive: *const fn () void = &noopIrqDrive;
-
 extern fn rx_recv(data: *u8, len: u16) void;
-
-fn noopIrqDrive() void {}
 
 const VirtioNetDeviceFeature = enum(u64) {
     VIRTIO_NET_F_CSUM = 1 << 0,
@@ -174,6 +171,8 @@ const VirtioNet = struct {
         const rq = self.receiveq();
         while (true) {
             while (rq.last_used_idx != rq.used.idx().*) {
+                // Each packet is contained in a single descriptor,
+                // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
                 const used_elem = rq.popUsedOne() orelse continue;
                 const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
                 const packet_buf = buf[@sizeOf(Header)..];
@@ -226,10 +225,6 @@ fn findDevice() ?Transport {
     return null;
 }
 
-pub fn setIrqDrive(callback: *const fn () void) void {
-    irq_drive = callback;
-}
-
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
@@ -247,12 +242,12 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    irq_drive();
+    _ = virtio_net.?.virtio.transport.ackInterrupt();
+    tcpip.processPending();
 }
 
 pub fn drainRx() void {
     const dev = virtio_net orelse return;
-    _ = dev.virtio.transport.ackInterrupt();
     dev.drainUsedRx();
 }
 
