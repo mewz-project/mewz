@@ -1,4 +1,5 @@
 const builtin = @import("std").builtin;
+const idle = @import("idle.zig");
 const x64 = @import("x64.zig");
 
 var interrupt_enabled: bool = false;
@@ -46,6 +47,22 @@ pub const Waiter = struct {
         @atomicStore(bool, &self.waiting, true, builtin.AtomicOrder.seq_cst);
     }
 
+    pub fn wake(self: *volatile Self) void {
+        @atomicStore(bool, &self.waiting, false, builtin.AtomicOrder.seq_cst);
+    }
+
+    pub fn wait(self: *volatile Self) void {
+        idle.waitUntil(self);
+    }
+
+    // isReady and deadlineNs are called by idle.waitUntil.
+    pub fn isReady(self: *volatile Self) bool {
+        return !@atomicLoad(bool, &self.waiting, builtin.AtomicOrder.seq_cst);
+    }
+
+    pub fn deadlineNs(_: *volatile Self) ?u64 {
+        return null;
+    }
 };
 
 var ncli: u32 = 0;

@@ -1,7 +1,5 @@
-const builtin = @import("std").builtin;
 const param = @import("param.zig");
 const lwip = @import("lwip.zig");
-const sync = @import("sync.zig");
 const tcpip = @import("tcpip.zig");
 const timer = @import("timer.zig");
 const lapic = @import("lapic.zig");
@@ -34,22 +32,6 @@ pub fn waitUntil(cond: anytype) void {
         }
         park(mergeIdleDeadlineNs(cond.deadlineNs()));
     }
-}
-
-const WaiterCondition = struct {
-    waiter: *volatile sync.Waiter,
-
-    pub fn isReady(self: *const @This()) bool {
-        return !@atomicLoad(bool, &self.waiter.waiting, builtin.AtomicOrder.seq_cst);
-    }
-
-    pub fn deadlineNs(_: *const @This()) ?u64 {
-        return null;
-    }
-};
-
-pub fn wait(waiter: *volatile sync.Waiter) void {
-    waitUntil(&WaiterCondition{ .waiter = waiter });
 }
 
 fn mergeIdleDeadlineNs(wasi_deadline_ns: ?u64) ?u64 {

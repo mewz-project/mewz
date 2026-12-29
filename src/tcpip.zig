@@ -2,7 +2,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const heap = @import("heap.zig");
-const idle = @import("idle.zig");
 const log = @import("log.zig");
 const param = @import("param.zig");
 const stream = @import("stream.zig");
@@ -114,7 +113,7 @@ pub const Socket = struct {
         lwip.acquire().lwip_accept(pcb);
         lwip.release();
 
-        idle.wait(&self.waiter);
+        self.waiter.wait();
 
         return self.accept();
     }
@@ -140,7 +139,7 @@ pub const Socket = struct {
 
         self.waiter.setWait();
         self.buffer.release();
-        idle.wait(&self.waiter);
+        self.waiter.wait();
         return self.read(buffer);
     }
 
@@ -177,7 +176,7 @@ pub const Socket = struct {
         if (err != 0) {
             return Error.Failed;
         }
-        idle.wait(&self.waiter);
+        self.waiter.wait();
 
         return;
     }
@@ -227,7 +226,7 @@ pub const Socket = struct {
             locked_lwip.lwip_unset_fd(@as(*anyopaque, @ptrFromInt(self.pcb_addr)));
         }
 
-        @atomicStore(bool, &self.waiter.waiting, false, .seq_cst);
+        self.waiter.wake();
         self.is_connected = false;
 
         self.buffer.acquire().deinit(heap.runtime_allocator);
@@ -410,7 +409,7 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
     dns_waiter.setWait();
 
     lwip.release();
-    idle.wait(&dns_waiter);
+    dns_waiter.wait();
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();
@@ -448,7 +447,7 @@ export fn notifyAccepted(pcb: *anyopaque, fd: i32) callconv(.c) ?*i32 {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyAccepted: invalid fd"),
     };
-    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
+    socket.waiter.wake();
 
     var new_socket = Socket.newFromPcb(pcb, heap.runtime_allocator) catch return null;
     new_socket.is_connected = true;
@@ -466,7 +465,7 @@ export fn notifyReceived(fd: i32) callconv(.c) void {
         else => @panic("notifyReceived: invalid fd"),
     };
 
-    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
+    socket.waiter.wake();
 }
 
 export fn notifyConnected(fd: i32) callconv(.c) void {
@@ -476,7 +475,7 @@ export fn notifyConnected(fd: i32) callconv(.c) void {
         else => @panic("notifyConnected: invalid fd"),
     };
     socket.is_connected = true;
-    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
+    socket.waiter.wake();
 }
 
 export fn notifyClosed(fd: i32) callconv(.c) void {
@@ -486,7 +485,7 @@ export fn notifyClosed(fd: i32) callconv(.c) void {
         else => @panic("notifyClosed: invalid fd"),
     };
     socket.is_connected = false;
-    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
+    socket.waiter.wake();
 }
 
 export fn notifyError(fd: i32, err: i32) callconv(.c) void {
@@ -498,12 +497,12 @@ export fn notifyError(fd: i32, err: i32) callconv(.c) void {
         else => @panic("notifyError: invalid fd"),
     };
 
-    @atomicStore(bool, &socket.waiter.waiting, false, .seq_cst);
+    socket.waiter.wake();
     socket.is_connected = false;
     socket.is_read_shutdown = true;
     socket.is_write_shutdown = true;
 }
 
 export fn notifyDnsComplete() callconv(.c) void {
-    @atomicStore(bool, &dns_waiter.waiting, false, .seq_cst);
+    dns_waiter.wake();
 }
