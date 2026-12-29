@@ -15,42 +15,44 @@ pub fn release() void {
     lock.release();
 }
 
-pub const VTable = struct {
-    lwip_new_tcp_pcb: *const fn (ip_type: u8) callconv(.c) ?*anyopaque = lwip_new_tcp_pcb,
-    lwip_set_fd: *const fn (pcb: *anyopaque, fd_ptr: *i32) callconv(.c) void = lwip_set_fd,
-    lwip_tcp_bind: *const fn (pcb: *anyopaque, ipaddr: *anyopaque, port: i32) callconv(.c) i8 = lwip_tcp_bind,
-    tcp_listen_with_backlog: *const fn (pcb: *anyopaque, backblog: u8) callconv(.c) ?*anyopaque = tcp_listen_with_backlog,
-    lwip_accept: *const fn (pcb: *anyopaque) callconv(.c) void = lwip_accept,
-    lwip_tcp_sndbuf: *const fn (pcb: *anyopaque) callconv(.c) u16 = lwip_tcp_sndbuf,
-    lwip_send: *const fn (pcb: *anyopaque, buf: *anyopaque, len: u16) callconv(.c) i8 = lwip_send,
-    lwip_connect: *const fn (pcb: *anyopaque, ipaddr: *anyopaque, port: i32) callconv(.c) i8 = lwip_connect,
-    tcp_shutdown: *const fn (pcb: *anyopaque, shut_rx: i32, shut_tx: i32) callconv(.c) i8 = tcp_shutdown,
-    lwip_tcp_close: *const fn (pcb: *anyopaque) callconv(.c) i8 = lwip_tcp_close,
-    lwip_unset_fd: *const fn (pcb: *anyopaque) callconv(.c) void = lwip_unset_fd,
-    lwip_get_local_ip: *const fn (pcb: *anyopaque) callconv(.c) *IpAddr = lwip_get_local_ip,
-    lwip_get_remote_ip: *const fn (pcb: *anyopaque) callconv(.c) *IpAddr = lwip_get_remote_ip,
-    lwip_get_local_port: *const fn (pcb: *anyopaque) callconv(.c) u16 = lwip_get_local_port,
-    lwip_get_remote_port: *const fn (pcb: *anyopaque) callconv(.c) u16 = lwip_get_remote_port,
+// A pcb without the lwIP lock. It has no methods to operate on the pcb.
+pub const UnlockedPcb = opaque {
+    // The caller must hold the lwIP lock, and lwIP must not have freed the pcb.
+    pub fn assumeLocked(self: *UnlockedPcb) *Pcb {
+        return @ptrCast(self);
+    }
+};
+
+// A pcb with the lwIP lock held.
+pub const Pcb = opaque {
+    pub extern fn lwip_set_fd(self: *Pcb, fd_ptr: *i32) void;
+    pub extern fn lwip_tcp_bind(self: *Pcb, ipaddr: *anyopaque, port: i32) i8;
+    pub extern fn tcp_listen_with_backlog(self: *Pcb, backlog: u8) ?*UnlockedPcb;
+    pub extern fn lwip_accept(self: *Pcb) void;
+    pub extern fn lwip_tcp_sndbuf(self: *Pcb) u16;
+    pub extern fn lwip_send(self: *Pcb, buf: *anyopaque, len: u16) i8;
+    pub extern fn lwip_connect(self: *Pcb, ipaddr: *anyopaque, port: i32) i8;
+    pub extern fn tcp_shutdown(self: *Pcb, shut_rx: i32, shut_tx: i32) i8;
+    pub extern fn lwip_tcp_close(self: *Pcb) i8;
+    pub extern fn lwip_unset_fd(self: *Pcb) void;
+    pub extern fn lwip_get_local_ip(self: *Pcb) *IpAddr;
+    pub extern fn lwip_get_remote_ip(self: *Pcb) *IpAddr;
+    pub extern fn lwip_get_local_port(self: *Pcb) u16;
+    pub extern fn lwip_get_remote_port(self: *Pcb) u16;
+
+    pub fn unlock(_: *Pcb) void {
+        release();
+    }
+};
+
+const VTable = struct {
+    lwip_new_tcp_pcb: *const fn (ip_type: u8) callconv(.c) ?*UnlockedPcb = lwip_new_tcp_pcb,
     sys_check_timeouts: *const fn () callconv(.c) void = sys_check_timeouts,
     lwip_dns_resolve_ipv4: *const fn (hostname: [*:0]const u8, ip_out: *[4]u8) callconv(.c) i32 = lwip_dns_resolve_ipv4,
     lwip_dns_resolve_result: *const fn (ip_out: *[4]u8) callconv(.c) i32 = lwip_dns_resolve_result,
 };
 
-extern fn lwip_new_tcp_pcb(ip_type: u8) ?*anyopaque;
-extern fn lwip_set_fd(pcb: *anyopaque, fd_ptr: *i32) void;
-extern fn lwip_tcp_bind(pcb: *anyopaque, ipaddr: *anyopaque, port: i32) i8;
-extern fn tcp_listen_with_backlog(pcb: *anyopaque, backblog: u8) ?*anyopaque;
-extern fn lwip_accept(pcb: *anyopaque) void;
-extern fn lwip_tcp_sndbuf(pcb: *anyopaque) u16;
-extern fn lwip_send(pcb: *anyopaque, buf: *anyopaque, len: u16) i8;
-extern fn lwip_connect(pcb: *anyopaque, ipaddr: *anyopaque, port: i32) i8;
-extern fn tcp_shutdown(pcb: *anyopaque, shut_rx: i32, shut_tx: i32) i8;
-extern fn lwip_tcp_close(pcb: *anyopaque) i8;
-extern fn lwip_unset_fd(pcb: *anyopaque) void;
-extern fn lwip_get_local_ip(pcb: *anyopaque) *IpAddr;
-extern fn lwip_get_remote_ip(pcb: *anyopaque) *IpAddr;
-extern fn lwip_get_local_port(pcb: *anyopaque) u16;
-extern fn lwip_get_remote_port(pcb: *anyopaque) u16;
+extern fn lwip_new_tcp_pcb(ip_type: u8) ?*UnlockedPcb;
 extern fn sys_check_timeouts() void;
 extern fn lwip_dns_resolve_ipv4(hostname: [*:0]const u8, ip_out: *[4]u8) i32;
 extern fn lwip_dns_resolve_result(ip_out: *[4]u8) i32;
