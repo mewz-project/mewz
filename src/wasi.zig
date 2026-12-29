@@ -433,13 +433,52 @@ pub export fn proc_exit(status: i32) callconv(.c) void {
     log.debug.printf("WASI proc_exit: {d}\n", .{status});
 
     x64.shutdown(@as(u16, @intCast(status)));
-    unreachable;
 }
 
 pub export fn sched_yield() callconv(.c) WasiError {
     log.debug.printf("WASI sched_yield\n", .{});
 
     return WasiError.SUCCESS;
+}
+
+pub export fn fd_sync(fd: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI fd_sync (not supported): {d}\n", .{fd});
+    return WasiError.NOSYS;
+}
+
+pub export fn fd_filestat_set_size(fd: i32, size: i64) callconv(.c) WasiError {
+    log.debug.printf("WASI fd_filestat_set_size (not supported): {d} {d}\n", .{ fd, size });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_create_directory(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_create_directory (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_remove_directory(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_remove_directory (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_unlink_file(fd: i32, path_addr: i32, path_len: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_unlink_file (not supported): {d} {d} {d}\n", .{ fd, path_addr, path_len });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_filestat_get(fd: i32, flags: i32, path_addr: i32, path_len: i32, filestat_addr: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_filestat_get (not supported): {d} {d} {d} {d} {d}\n", .{ fd, flags, path_addr, path_len, filestat_addr });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_filestat_set_times(fd: i32, flags: i32, path_addr: i32, path_len: i32, atim: i64, mtim: i64, fst_flags: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_filestat_set_times (not supported): {d} {d} {d} {d} {d} {d} {d}\n", .{ fd, flags, path_addr, path_len, atim, mtim, fst_flags });
+    return WasiError.NOSYS;
+}
+
+pub export fn path_readlink(fd: i32, path_addr: i32, path_len: i32, buf_addr: i32, buf_len: i32, bufused_addr: i32) callconv(.c) WasiError {
+    log.debug.printf("WASI path_readlink (not supported): {d} {d} {d} {d} {d} {d}\n", .{ fd, path_addr, path_len, buf_addr, buf_len, bufused_addr });
+    return WasiError.NOSYS;
 }
 
 pub export fn sock_open(
@@ -1047,7 +1086,7 @@ fn testReadfile() bool {
 fn testArgs() bool {
     @setRuntimeSafety(false);
 
-    args.init("ip=10.0.2.15/24 gateway=10.0.2.2 -- myprog arg1 arg2");
+    args.init("ip=10.0.2.15/24 gateway=10.0.2.2 -- myprog \"it's 1\" 'say \"2\"'");
 
     const argc_addr = 2048;
     const argv_buf_size_addr = 2052;
@@ -1063,9 +1102,9 @@ fn testArgs() bool {
         log.fatal.printf("args_sizes_get: expected argc=3, got {d}\n", .{argc_val});
         return false;
     }
-    // "myprog\0arg1\0arg2\0" = 7 + 5 + 5 = 17
-    if (argv_buf_size != 17) {
-        log.fatal.printf("args_sizes_get: expected argv_buf_size=17, got {d}\n", .{argv_buf_size});
+    // "myprog\0it's 1\0say \"2\"\0" = 7 + 7 + 8 = 22
+    if (argv_buf_size != 22) {
+        log.fatal.printf("args_sizes_get: expected argv_buf_size=22, got {d}\n", .{argv_buf_size});
         return false;
     }
 
@@ -1085,12 +1124,12 @@ fn testArgs() bool {
         return false;
     }
     const arg1 = std.mem.sliceTo(@as([*]u8, @ptrFromInt(@as(usize, @intCast(argv_ptrs[1])) + linear_memory_offset)), 0);
-    if (!std.mem.eql(u8, arg1, "arg1")) {
+    if (!std.mem.eql(u8, arg1, "it's 1")) {
         log.fatal.printf("args_get: arg1 mismatch: {s}\n", .{arg1});
         return false;
     }
     const arg2 = std.mem.sliceTo(@as([*]u8, @ptrFromInt(@as(usize, @intCast(argv_ptrs[2])) + linear_memory_offset)), 0);
-    if (!std.mem.eql(u8, arg2, "arg2")) {
+    if (!std.mem.eql(u8, arg2, "say \"2\"")) {
         log.fatal.printf("args_get: arg2 mismatch: {s}\n", .{arg2});
         return false;
     }

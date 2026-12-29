@@ -4,11 +4,12 @@ const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
+const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
 
 const PACKET_MAX_LEN = 2048;
 
-pub var virtio_net: *VirtioNet = undefined;
+pub var virtio_net: ?*VirtioNet = null;
 
 extern fn rx_recv(data: *u8, len: u16) void;
 
@@ -64,7 +65,9 @@ const VirtioNet = struct {
     const Self = @This();
 
     fn new(virtio: common.Virtio(VirtioNetDeviceConfig)) Self {
-        const mac_addr = @as(*[6]u8, @ptrCast(@volatileCast(&virtio.transport.device_config.mac))).*;
+        const cfg_mac = @as(*volatile [6]u8, @ptrCast(&virtio.transport.deviceConfig().mac));
+        var mac_addr: [6]u8 = undefined;
+        for (0..6) |i| mac_addr[i] = cfg_mac[i];
         log.info.printf("mac: {x}:{x}:{x}:{x}:{x}:{x}\n", .{ mac_addr[0], mac_addr[1], mac_addr[2], mac_addr[3], mac_addr[4], mac_addr[5] });
 
         var self = Self{
@@ -113,11 +116,12 @@ const VirtioNet = struct {
         while (tq.num_free_descs == 0) {
             if (tq.popUsedOne() == null) {
                 self.virtio.transport.notifyQueue(tq);
+                asm volatile ("pause");
             }
         }
 
         const idx = tq.free_desc_head_idx;
-        const base = @intFromPtr(&virtio_net.tx_ring[@as(usize, idx) * PACKET_MAX_LEN]);
+        const base = @intFromPtr(&self.tx_ring[@as(usize, idx) * PACKET_MAX_LEN]);
 
         const header = @as(*Header, @ptrFromInt(base));
         header.* = Header{
@@ -147,7 +151,7 @@ const VirtioNet = struct {
     }
 
     pub fn receive(self: *Self) void {
-        const isr = self.virtio.transport.getIsr() orelse return;
+        const isr = self.virtio.transport.ackInterrupt() orelse return;
         if (isr.isQueue()) {
             lwip.acquire().sys_check_timeouts();
             lwip.release();
@@ -176,7 +180,7 @@ const VirtioNet = struct {
     }
 };
 
-const VirtioNetDeviceConfig = packed struct {
+const VirtioNetDeviceConfig = bitpack struct {
     mac: u48,
     status: u16,
     max_virtqueue_pairs: u16,
@@ -185,33 +189,44 @@ const VirtioNetDeviceConfig = packed struct {
     duplex: u8,
 };
 
-pub fn init() void {
-    var pci_dev = find: {
-        for (pci.devices) |d| {
-            const dev = d orelse continue;
-            if (dev.config.vendor_id == 0x1af4 and dev.config.device_id == 0x1041) {
-                break :find dev;
-            }
+const Transport = common.Virtio(VirtioNetDeviceConfig).Transport;
+
+fn findDevice() ?Transport {
+    for (pci.devices) |d| {
+        var dev = d orelse continue;
+        if (dev.config.vendor_id == 0x1af4 and dev.config.device_id == 0x1041) {
+            return Transport{ .pci = common.VirtioPciTransport(VirtioNetDeviceConfig).new(&dev) };
         }
-        @panic("virtio net is not found");
-    };
+    }
+
+    if (mmio.find(mmio.DEVICE_ID_NET)) |dev| {
+        const transport = common.VirtioMmioTransport(VirtioNetDeviceConfig).new(&dev) orelse return null;
+        return Transport{ .mmio = transport };
+    }
+
+    return null;
+}
+
+pub fn init() void {
+    const transport = findDevice() orelse @panic("virtio net is not found");
 
     // TODO: VIRTIO_F_VERSION_1
     const virtio = common.Virtio(VirtioNetDeviceConfig)
-        .new(&pci_dev, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
+        .new(transport, (1 << 32) | @intFromEnum(VirtioNetDeviceFeature.VIRTIO_NET_F_MAC), 2, mem.boottime_allocator.?) catch @panic("virtio init failed");
 
     const virtio_net_slice = mem.boottime_allocator.?.alloc(VirtioNet, 1) catch @panic("virtio net alloc failed");
     virtio_net = @as(*VirtioNet, @ptrCast(virtio_net_slice.ptr));
-    virtio_net.* = VirtioNet.new(virtio);
-    interrupt.registerIrq(virtio_net.virtio.transport.pci_dev.config.interrupt_line, handleIrq);
+    virtio_net.?.* = VirtioNet.new(virtio);
+    interrupt.registerIrq(virtio_net.?.virtio.transport.irq(), handleIrq);
 }
 
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    virtio_net.receive();
+    virtio_net.?.receive();
 }
 
 pub fn flush() void {
-    virtio_net.virtio.transport.notifyQueue(virtio_net.transmitq());
+    const dev = virtio_net orelse return;
+    dev.virtio.transport.notifyQueue(dev.transmitq());
 }

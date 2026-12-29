@@ -20,8 +20,12 @@ pub struct AgentResponse {
     pub answer: String,
 }
 
-pub async fn run(api_key: &str, task: &str) -> Result<AgentResponse, String> {
-    let client = OpenAiClient::new(api_key)?;
+pub async fn run(
+    api_key: &str,
+    search_api_key: Option<&str>,
+    task: &str,
+) -> Result<AgentResponse, String> {
+    let client = OpenAiClient::new(api_key, search_api_key.is_some())?;
     let mut messages = Vec::new();
     let mut steps = Vec::new();
 
@@ -36,10 +40,11 @@ pub async fn run(api_key: &str, task: &str) -> Result<AgentResponse, String> {
                 });
             }
             StepOutcome::Tool(plan) => {
-                let observation = match tools::execute(&plan.action, &plan.args) {
-                    Ok(value) => value,
-                    Err(err) => format!("error: {err}"),
-                };
+                let observation =
+                    match tools::execute(&plan.action, &plan.args, search_api_key).await {
+                        Ok(value) => value,
+                        Err(err) => format!("error: {err}"),
+                    };
 
                 let tool_call_id = messages
                     .last()

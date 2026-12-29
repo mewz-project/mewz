@@ -16,6 +16,11 @@ struct AgentRequest {
     task: String,
 }
 
+struct ApiKeys {
+    openai: String,
+    search: Option<String>,
+}
+
 fn parse_api_key() -> Result<String, String> {
     let mut args = std::env::args().skip(1).peekable();
 
@@ -45,17 +50,38 @@ fn parse_api_key() -> Result<String, String> {
     })
 }
 
+fn parse_search_api_key() -> Result<Option<String>, String> {
+    let mut args = std::env::args().skip(1);
+
+    while let Some(arg) = args.next() {
+        let value = if arg == "--search-api-key" {
+            args.next()
+        } else if let Some(value) = arg.strip_prefix("--search-api-key=") {
+            Some(value.to_string())
+        } else {
+            continue;
+        };
+        return value
+            .filter(|value| !value.trim().is_empty())
+            .map(Some)
+            .ok_or_else(|| "--search-api-key requires a non-empty value".to_string());
+    }
+
+    Ok(std::env::var("TAVILY_API_KEY").ok())
+}
+
 fn print_usage() {
     println!(
-        "Usage: ai_agent --api-key <KEY>\n\
+        "Usage: ai_agent --api-key <KEY> [--search-api-key <KEY>]\n\
          \n\
          Options:\n\
-           --api-key <KEY>   OpenAI API key (required unless OPENAI_API_KEY is set)\n\
-           --help, -h        Show this help message"
+           --api-key <KEY>          OpenAI API key (required unless OPENAI_API_KEY is set)\n\
+           --search-api-key <KEY>   Tavily API key for the web_search tool (or TAVILY_API_KEY)\n\
+           --help, -h               Show this help message"
     );
 }
 
-async fn handle(api_key: Arc<String>, req: Request<Body>) -> Result<Response<Body>, Infallible> {
+async fn handle(keys: Arc<ApiKeys>, req: Request<Body>) -> Result<Response<Body>, Infallible> {
     match (req.method(), req.uri().path()) {
         (&Method::GET, "/") => Ok(json_response(
             StatusCode::OK,
@@ -70,7 +96,8 @@ async fn handle(api_key: Arc<String>, req: Request<Body>) -> Result<Response<Bod
                     {"task": "Calculate 2+2"},
                     {"task": "What time is it now?"},
                     {"task": "Double the current minute"},
-                    {"task": "Read the README"}
+                    {"task": "Read the README"},
+                    {"task": "Search the web for the latest Zig release"}
                 ]
             }),
         )),
@@ -103,7 +130,7 @@ async fn handle(api_key: Arc<String>, req: Request<Body>) -> Result<Response<Bod
                 ));
             }
 
-            match agent::run(&api_key, payload.task.trim()).await {
+            match agent::run(&keys.openai, keys.search.as_deref(), payload.task.trim()).await {
                 Ok(result) => Ok(json_response(StatusCode::OK, result)),
                 Err(err) => Ok(json_response(
                     StatusCode::BAD_GATEWAY,
@@ -140,7 +167,10 @@ fn text_response(status: StatusCode, message: String) -> Response<Body> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let api_key = Arc::new(parse_api_key()?);
+    let keys = Arc::new(ApiKeys {
+        openai: parse_api_key()?,
+        search: parse_search_api_key()?,
+    });
     let addr = SocketAddr::from(([0, 0, 0, 0], 1234));
     let listener = TcpListener::bind(addr).await?;
 
@@ -149,15 +179,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     loop {
         let (stream, _) = listener.accept().await?;
-        let api_key = Arc::clone(&api_key);
+        let keys = Arc::clone(&keys);
 
         tokio::task::spawn(async move {
             if let Err(err) = Http::new()
                 .serve_connection(
                     stream,
                     service_fn(move |req| {
-                        let api_key = Arc::clone(&api_key);
-                        handle(api_key, req)
+                        let keys = Arc::clone(&keys);
+                        handle(keys, req)
                     }),
                 )
                 .await
