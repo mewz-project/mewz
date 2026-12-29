@@ -15,8 +15,8 @@ pub fn release() void {
     lock.release();
 }
 
-const VTable = struct {
-    lwip_new_tcp_pcb: *const fn (ip_type: u8) callconv(.c) usize = lwip_new_tcp_pcb,
+pub const VTable = struct {
+    lwip_new_tcp_pcb: *const fn (ip_type: u8) callconv(.c) ?*anyopaque = lwip_new_tcp_pcb,
     lwip_set_fd: *const fn (pcb: *anyopaque, fd_ptr: *i32) callconv(.c) void = lwip_set_fd,
     lwip_tcp_bind: *const fn (pcb: *anyopaque, ipaddr: *anyopaque, port: i32) callconv(.c) i8 = lwip_tcp_bind,
     tcp_listen_with_backlog: *const fn (pcb: *anyopaque, backblog: u8) callconv(.c) ?*anyopaque = tcp_listen_with_backlog,
@@ -36,7 +36,7 @@ const VTable = struct {
     lwip_dns_resolve_result: *const fn (ip_out: *[4]u8) callconv(.c) i32 = lwip_dns_resolve_result,
 };
 
-extern fn lwip_new_tcp_pcb(ip_type: u8) usize;
+extern fn lwip_new_tcp_pcb(ip_type: u8) ?*anyopaque;
 extern fn lwip_set_fd(pcb: *anyopaque, fd_ptr: *i32) void;
 extern fn lwip_tcp_bind(pcb: *anyopaque, ipaddr: *anyopaque, port: i32) i8;
 extern fn tcp_listen_with_backlog(pcb: *anyopaque, backblog: u8) ?*anyopaque;
