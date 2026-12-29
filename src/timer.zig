@@ -7,7 +7,6 @@ const x64 = @import("x64.zig");
 var boot_tsc: u64 = 0;
 var boot_epoch_ns: u64 = 0;
 var tsc_freq_hz: u64 = 0;
-var lapic_hz: u64 = 0;
 
 pub const IRQ_TIMER = 0;
 const lwip_sleeptime_infinite: u32 = 0xFFFF_FFFF;
@@ -85,44 +84,9 @@ fn detectTscFrequencyHz() u64 {
     return calibrateTscFromLapicTimer();
 }
 
-fn calibrateLapicHz() u64 {
-    const sample_count: u32 = 1_000_000;
-    const wraps_needed: u32 = 10;
-
-    lapic.startMaskedPeriodicTimer(sample_count);
-    defer lapic.stopTimer();
-
-    var last = lapic.lapic[LAPIC_TCCR];
-    while (true) {
-        const cur = lapic.lapic[LAPIC_TCCR];
-        if (cur > last) break;
-        last = cur;
-    }
-
-    const start_tsc = x64.rdtsc();
-    last = lapic.lapic[LAPIC_TCCR];
-    var wraps: u32 = 0;
-    while (wraps < wraps_needed) {
-        const cur = lapic.lapic[LAPIC_TCCR];
-        if (cur > last) wraps += 1;
-        last = cur;
-    }
-    const tsc_delta = x64.rdtsc() - start_tsc;
-    const elapsed_ns = tscToNanoSeconds(tsc_delta);
-    if (elapsed_ns == 0) {
-        @panic("LAPIC timer calibration failed");
-    }
-    return (@as(u64, sample_count) * wraps_needed * 1_000_000_000) / elapsed_ns;
-}
-
+// The LAPIC timers of KVM and QEMU run at 1 GHz by default, so one count is one nanosecond.
 pub fn nsToLapicCounts(ns: u64) u32 {
-    if (lapic_hz == 0) {
-        @panic("LAPIC timer frequency is not calibrated");
-    }
-    var counts = (ns * lapic_hz) / 1_000_000_000;
-    if (counts == 0) counts = 1;
-    if (counts > 0xFFFF_FFFF) counts = 0xFFFF_FFFF;
-    return @intCast(counts);
+    return @intCast(@min(@max(ns, 1), 0xFFFF_FFFF));
 }
 
 pub fn sleeptimeNsFromLwipMs(ms: u32) ?u64 {
@@ -133,7 +97,6 @@ pub fn sleeptimeNsFromLwipMs(ms: u32) ?u64 {
 pub fn init() void {
     tsc_freq_hz = detectTscFrequencyHz();
     boot_tsc = x64.rdtsc();
-    lapic_hz = calibrateLapicHz();
 
     const boot_unix_secs = readRtcUnixSeconds() orelse param.params.epoch orelse
         @panic("REALTIME unavailable: CMOS RTC read failed and no epoch= kernel parameter");
