@@ -15,12 +15,10 @@
 
 extern void transmit(u8_t *addr, u64_t size);
 extern int socketPush(int fd, u8_t *addr, size_t size);
-extern int *notifyAccepted(struct tcp_pcb *pcb, int fd);
-extern void notifyReceived(int fd);
+extern int *notifyAccepted(struct tcp_pcb *pcb);
 extern void notifyConnected(int fd);
 extern void notifyClosed(int fd);
 extern void notifyError(int fd, err_t err);
-extern void notifyDnsComplete(void);
 
 struct netif *netif;
 
@@ -42,7 +40,6 @@ static void dns_resolve_callback(const char *name, const ip_addr_t *ipaddr, void
     dns_resolve_err = ERR_VAL;
   }
   dns_done = 1;
-  notifyDnsComplete();
 }
 
 // Returns 0 on success (ip_out filled), 1 if in progress, negative on error.
@@ -64,7 +61,11 @@ int lwip_dns_resolve_ipv4(const char *hostname, u8_t ip_out[4]) {
   return (int)err;
 }
 
+// Returns 0 on success (ip_out filled), 1 if in progress, negative on error.
 int lwip_dns_resolve_result(u8_t ip_out[4]) {
+  if (!dns_done) {
+    return 1;
+  }
   if (dns_resolve_err != ERR_OK) {
     return (int)dns_resolve_err;
   }
@@ -149,9 +150,6 @@ err_t recv_callback(void *arg, struct tcp_pcb *tpcb,
 
     pbuf_free(head);
 
-    // Notify data received
-    notifyReceived(*fd);
-
     return ERR_OK;
 }
 
@@ -178,7 +176,7 @@ err_t accept_callback(void *arg, struct tcp_pcb *newpcb, err_t err) {
     return err;
   }
 
-  int *new_fd = notifyAccepted(newpcb, *fd);
+  int *new_fd = notifyAccepted(newpcb);
   if (new_fd == NULL) {
     tcp_abort(newpcb);
     return ERR_ABRT;
