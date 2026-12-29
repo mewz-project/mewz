@@ -1,6 +1,7 @@
 const param = @import("param.zig");
 const lwip = @import("lwip.zig");
 const tcpip = @import("tcpip.zig");
+const sync = @import("sync.zig");
 const timer = @import("timer.zig");
 const lapic = @import("lapic.zig");
 const x64 = @import("x64.zig");
@@ -20,10 +21,13 @@ fn park(deadline_ns: ?u64) void {
     lapic.stopTimer();
 }
 
+// Must be called with interrupts enabled and no SpinLock held, because it enables interrupts
+// to sleep. Returns with interrupts enabled.
 // isReady is called with interrupts disabled, so that a wakeup is not lost between the check
 // and hlt. It must not block.
 // deadline_ns is the monotonic time to check again at, even if there is no interrupt.
 pub fn waitUntil(comptime isReady: anytype, args: anytype, deadline_ns: ?u64) void {
+    sync.assertNoLocksHeld();
     while (true) {
         x64.cli();
         tcpip.processPending();
