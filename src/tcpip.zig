@@ -37,7 +37,7 @@ pub const Socket = struct {
         unconnected,
         listening,
         connected,
-        closed, // The peer has closed the connection.
+        closed,
         failed,
     };
 
