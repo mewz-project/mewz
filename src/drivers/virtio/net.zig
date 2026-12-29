@@ -1,4 +1,5 @@
 const common = @import("common.zig");
+const idle = @import("../../idle.zig");
 const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const mem = @import("../../mem.zig");
@@ -9,11 +10,7 @@ const PACKET_MAX_LEN = 2048;
 
 pub var virtio_net: ?*VirtioNet = null;
 
-var irq_drive: *const fn () void = &noopIrqDrive;
-
 extern fn rx_recv(data: *u8, len: u16) void;
-
-fn noopIrqDrive() void {}
 
 const VirtioNetDeviceFeature = enum(u64) {
     VIRTIO_NET_F_CSUM = 1 << 0,
@@ -203,10 +200,6 @@ fn findDevice() ?Transport {
     return null;
 }
 
-pub fn setIrqDrive(callback: *const fn () void) void {
-    irq_drive = callback;
-}
-
 pub fn init() void {
     const transport = findDevice() orelse @panic("virtio net is not found");
 
@@ -222,7 +215,7 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    irq_drive();
+    idle.drive();
 }
 
 pub fn drainRx() void {
