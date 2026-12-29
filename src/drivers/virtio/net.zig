@@ -215,12 +215,12 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
+    _ = virtio_net.?.virtio.transport.ackInterrupt();
     tcpip.processPending();
 }
 
 pub fn drainRx() void {
     const dev = virtio_net orelse return;
-    _ = dev.virtio.transport.ackInterrupt();
     dev.drainUsedRx();
 }
 
