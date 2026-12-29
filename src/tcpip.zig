@@ -179,10 +179,6 @@ pub const Socket = struct {
     }
 
     pub fn shutdown(self: *Self, read_close: bool, write_close: bool) Error!void {
-        if (self.alreadyClosed()) {
-            return;
-        }
-
         const pcb = @as(*anyopaque, @ptrFromInt(self.pcb_addr));
         const read_flag: i32 = if (read_close) 1 else 0;
         const write_flag: i32 = if (write_close) 1 else 0;
@@ -190,6 +186,11 @@ pub const Socket = struct {
         // ensure releasing pcb and unsetting fd are done atomically
         const locked_lwip = lwip.acquire();
         defer lwip.release();
+
+        // lwIP can free the pcb in an interrupt, so check this with the lock held.
+        if (self.alreadyClosed()) {
+            return;
+        }
 
         const err = locked_lwip.tcp_shutdown(pcb, read_flag, write_flag);
         if (err != 0) {
@@ -211,18 +212,21 @@ pub const Socket = struct {
     }
 
     pub fn close(self: *Self) Error!void {
-        if (!self.alreadyClosed()) {
+        {
             // ensure releasing pcb and unsetting fd are done atomically
             const locked_lwip = lwip.acquire();
             defer lwip.release();
 
-            const pcb = @as(*anyopaque, @ptrFromInt(self.pcb_addr));
-            const err = locked_lwip.lwip_tcp_close(pcb);
-            if (err != 0) {
-                return Error.Failed;
-            }
+            // lwIP can free the pcb in an interrupt, so check this with the lock held.
+            if (!self.alreadyClosed()) {
+                const pcb = @as(*anyopaque, @ptrFromInt(self.pcb_addr));
+                const err = locked_lwip.lwip_tcp_close(pcb);
+                if (err != 0) {
+                    return Error.Failed;
+                }
 
-            locked_lwip.lwip_unset_fd(@as(*anyopaque, @ptrFromInt(self.pcb_addr)));
+                locked_lwip.lwip_unset_fd(@as(*anyopaque, @ptrFromInt(self.pcb_addr)));
+            }
         }
 
         self.waiter.waiting = false;
