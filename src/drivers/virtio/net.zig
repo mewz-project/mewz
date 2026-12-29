@@ -167,7 +167,7 @@ const VirtioNet = struct {
             }})[0..1]);
         }
 
-        if (rq.not_notified_num_descs != 0) {
+        if (rq.not_notified_num_descs > rq.num_descs / 2) {
             self.virtio.transport.notifyQueue(rq);
         }
     }
