@@ -19,7 +19,7 @@ pub const IpAddr = extern struct {
 };
 
 pub const Socket = struct {
-    // null after lwIP has freed the pcb or taken over closing it. Use lockPcb() to access it.
+    // null after lwIP has freed the pcb or taken over closing it.
     pcb: ?*lwip.Pcb,
     connection: sync.SpinLock(Connection),
     fd: i32 = -1,
@@ -39,7 +39,6 @@ pub const Socket = struct {
         failed,
     };
 
-    // A listening socket has the file descriptors of the new connections in the buffer.
     const Connection = struct {
         buffer: util.RingBuffer,
         status: Status,
@@ -57,7 +56,6 @@ pub const Socket = struct {
     };
 
     // Take the lwIP lock and return the pcb, or null without the lock if there is no pcb.
-    // lwIP can free the pcb in an interrupt, so do not use it after unlock().
     fn lockPcb(self: *Self) ?*lwip.LockedPcb {
         _ = lwip.acquire();
         if (self.pcb) |pcb| {

@@ -23,7 +23,6 @@ pub const Pcb = opaque {
     }
 };
 
-// A pcb that can be used because the lwIP lock is held.
 pub const LockedPcb = opaque {
     pub extern fn lwip_set_fd(self: *LockedPcb, fd_ptr: *i32) void;
     pub extern fn lwip_tcp_bind(self: *LockedPcb, ipaddr: *anyopaque, port: i32) i8;
