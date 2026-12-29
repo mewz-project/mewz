@@ -174,6 +174,9 @@ pub const Socket = struct {
             return Error.Failed;
         }
         self.waiter.wait();
+        if (!self.is_connected) {
+            return Error.Failed;
+        }
 
         return;
     }
