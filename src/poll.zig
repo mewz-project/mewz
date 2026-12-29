@@ -4,6 +4,7 @@ const idle = @import("idle.zig");
 const log = @import("log.zig");
 const param = @import("param.zig");
 const stream = @import("stream.zig");
+const tcpip = @import("tcpip.zig");
 const timer = @import("timer.zig");
 const types = @import("wasi/types.zig");
 const x64 = @import("x64.zig");
@@ -158,7 +159,7 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
     }
 
     if (param.params.isNetworkEnabled()) {
-        idle.drive();
+        tcpip.processPending();
     }
 
     while (nevents == 0) {
@@ -168,7 +169,7 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         const deadline_ns = pollIdleDeadlineNs(subscriptions);
         x64.cli();
         if (param.params.isNetworkEnabled()) {
-            idle.drive();
+            tcpip.processPending();
         }
         nevents = collectEvents(subscriptions, events);
         if (nevents == 0) {

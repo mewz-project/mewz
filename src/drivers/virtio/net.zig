@@ -1,10 +1,10 @@
 const common = @import("common.zig");
-const idle = @import("../../idle.zig");
 const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
+const tcpip = @import("../../tcpip.zig");
 
 const PACKET_MAX_LEN = 2048;
 
@@ -215,7 +215,7 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    idle.drive();
+    tcpip.processPending();
 }
 
 pub fn drainRx() void {

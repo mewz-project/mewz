@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const heap = @import("heap.zig");
 const idle = @import("idle.zig");
 const log = @import("log.zig");
+const param = @import("param.zig");
 const stream = @import("stream.zig");
 const sync = @import("sync.zig");
 const lwip = @import("lwip.zig");
@@ -313,6 +314,20 @@ pub const Socket = struct {
         return self.flags & types.FdFlag.NonBlock.toInt() != 0;
     }
 };
+
+// Handle received packets, expired lwIP timers and pending transmissions.
+// Called from the virtio-net IRQ handler as well as from the wait loops,
+// so that the network makes progress while the application is computing.
+pub fn processPending() void {
+    if (!param.params.isNetworkEnabled()) return;
+    sync.pushcli();
+    defer sync.popcli();
+    virito_net.drainRx();
+    const locked = lwip.acquire();
+    locked.sys_check_timeouts();
+    lwip.release();
+    virito_net.flushPendingTx();
+}
 
 fn afterSend() void {
     virito_net.flushPendingTx();
