@@ -5,6 +5,8 @@ const timer = @import("timer.zig");
 const lapic = @import("lapic.zig");
 const x64 = @import("x64.zig");
 
+// Must be called with interrupts disabled. Returns with interrupts enabled,
+// whether or not it actually halted.
 fn park(deadline_ns: ?u64) void {
     if (deadline_ns) |deadline| {
         const now = timer.getMonotonicNanoSeconds();
