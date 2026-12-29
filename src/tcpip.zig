@@ -1,4 +1,5 @@
-const Allocator = @import("std").mem.Allocator;
+const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const heap = @import("heap.zig");
 const log = @import("log.zig");
@@ -20,20 +21,57 @@ pub const IpAddr = extern struct {
 pub const Socket = struct {
     // null after lwIP has freed the pcb or taken over closing it. Use lockPcb() to access it.
     pcb: ?*anyopaque,
-    buffer: sync.SpinLock(util.RingBuffer),
-    waiter: sync.Waiter,
+    state: sync.SpinLock(State),
     fd: i32 = -1,
     flags: u16 = 0,
-    is_connected: bool = false,
     is_read_shutdown: bool = false,
     is_write_shutdown: bool = false,
-    is_listening: bool = false,
 
     const Self = @This();
 
     pub const Error = error{ Failed, Again };
 
     const BUFFER_SIZE: usize = 16384;
+
+    const Connection = enum {
+        unconnected,
+        listening,
+        connected,
+        closed, // The peer has closed the connection.
+        failed,
+    };
+
+    // What the lwIP callbacks change in an interrupt.
+    // A listening socket has the file descriptors of the new connections in the buffer.
+    const State = struct {
+        buffer: util.RingBuffer,
+        connection: Connection,
+
+        fn new(connection: Connection, allocator: Allocator) Allocator.Error!*State {
+            const state = try heap.runtime_allocator.create(State);
+            state.* = .{
+                .buffer = try util.RingBuffer.new(BUFFER_SIZE, allocator),
+                .connection = connection,
+            };
+            return state;
+        }
+    };
+
+    const Readable = struct {
+        socket: *Self,
+
+        pub fn isReady(self: *const Readable) bool {
+            return self.socket.bytesCanRead() != null;
+        }
+    };
+
+    const ConnectDone = struct {
+        socket: *Self,
+
+        pub fn isReady(self: *const ConnectDone) bool {
+            return self.socket.getConnection() != .unconnected;
+        }
+    };
 
     const LockedPcb = struct {
         lwip: *const lwip.VTable,
@@ -56,12 +94,10 @@ pub const Socket = struct {
     }
 
     pub fn new(af: wasi.AddressFamily, allocator: Allocator) Allocator.Error!Self {
-        const buffer = try heap.runtime_allocator.create(util.RingBuffer);
-        buffer.* = try util.RingBuffer.new(BUFFER_SIZE, allocator);
+        const state = try State.new(.unconnected, allocator);
         var ret = Self{
             .pcb = null,
-            .buffer = sync.SpinLock(util.RingBuffer).new(buffer),
-            .waiter = sync.Waiter.new(),
+            .state = sync.SpinLock(State).new(state),
         };
 
         ret.pcb = lwip.acquire().lwip_new_tcp_pcb(wasiToLwipAddressType(af));
@@ -71,12 +107,10 @@ pub const Socket = struct {
     }
 
     pub fn newFromPcb(pcb: *anyopaque, allocator: Allocator) Allocator.Error!Self {
-        const buffer = try heap.runtime_allocator.create(util.RingBuffer);
-        buffer.* = try util.RingBuffer.new(BUFFER_SIZE, allocator);
+        const state = try State.new(.connected, allocator);
         const ret = Self{
             .pcb = pcb,
-            .buffer = sync.SpinLock(util.RingBuffer).new(buffer),
-            .waiter = sync.Waiter.new(),
+            .state = sync.SpinLock(State).new(state),
         };
 
         return ret;
@@ -100,63 +134,57 @@ pub const Socket = struct {
         self.pcb = new_pcb;
         pcb.lwip.lwip_accept(new_pcb);
 
-        self.is_listening = true;
+        self.setConnection(.listening);
     }
 
     pub fn accept(self: *Self) Error!i32 {
-        var sock_buf = self.buffer.acquire();
-        if (sock_buf.availableToRead() > 0) {
-            var buf = [4]u8{ 0, 0, 0, 0 };
-            if (sock_buf.read(buf[0..]) != 4) {
-                @panic("accept: new file descriptor not found");
+        while (true) {
+            {
+                const state = self.state.acquire();
+                defer self.state.release();
+
+                if (state.connection != .listening) {
+                    return Error.Failed;
+                }
+
+                if (state.buffer.availableToRead() > 0) {
+                    var new_fd: i32 = undefined;
+                    if (state.buffer.read(std.mem.asBytes(&new_fd)) != @sizeOf(i32)) {
+                        @panic("accept: new file descriptor not found");
+                    }
+                    return new_fd;
+                }
             }
-            self.buffer.release();
-            const new_fd = @as(*i32, @ptrCast(@alignCast(buf[0..].ptr)));
-            return new_fd.*;
+
+            if (self.isNonBlocking()) {
+                return Error.Again;
+            }
+            sync.waitUntil(&Readable{ .socket = self });
         }
-
-        if (self.isNonBlocking()) {
-            self.buffer.release();
-            return Error.Again;
-        }
-
-        self.waiter.setWait();
-        self.buffer.release();
-
-        {
-            const pcb = self.lockPcb() orelse return Error.Failed;
-            defer pcb.release();
-            pcb.lwip.lwip_accept(pcb.ptr);
-        }
-
-        self.waiter.wait();
-
-        return self.accept();
     }
 
     pub fn read(self: *Self, buffer: []u8) Stream.Error!usize {
-        // if not connected, simply return read buffer even if it is empty
-        if (!self.is_connected) {
-            const size = self.buffer.acquire().read(buffer);
-            self.buffer.release();
-            return size;
+        if (buffer.len == 0) {
+            return 0;
         }
 
-        const size = self.buffer.acquire().read(buffer);
-        if (size > 0) {
-            self.buffer.release();
-            return size;
-        }
+        while (true) {
+            {
+                const state = self.state.acquire();
+                defer self.state.release();
 
-        if (self.isNonBlocking()) {
-            self.buffer.release();
-            return Stream.Error.Again;
-        }
+                // if not connected, simply return read buffer even if it is empty
+                const size = state.buffer.read(buffer);
+                if (size > 0 or state.connection != .connected) {
+                    return size;
+                }
+            }
 
-        self.waiter.setWait();
-        self.buffer.release();
-        self.waiter.wait();
-        return self.read(buffer);
+            if (self.isNonBlocking()) {
+                return Stream.Error.Again;
+            }
+            sync.waitUntil(&Readable{ .socket = self });
+        }
     }
 
     pub fn send(self: *Self, buffer: []u8) Error!usize {
@@ -180,7 +208,6 @@ pub const Socket = struct {
     }
 
     pub fn connect(self: *Self, ip_addr: *anyopaque, port: i32) Error!void {
-        self.waiter.setWait();
         {
             const pcb = self.lockPcb() orelse return Error.Failed;
             defer pcb.release();
@@ -188,9 +215,11 @@ pub const Socket = struct {
                 return Error.Failed;
             }
         }
-        self.waiter.wait();
+        sync.waitUntil(&ConnectDone{ .socket = self });
 
-        return;
+        if (self.getConnection() == .failed) {
+            return Error.Failed;
+        }
     }
 
     pub fn shutdown(self: *Self, read_close: bool, write_close: bool) Error!void {
@@ -231,12 +260,9 @@ pub const Socket = struct {
             self.pcb = null;
         }
 
-        self.waiter.waiting = false;
-        self.is_connected = false;
-
-        self.buffer.acquire().deinit(heap.runtime_allocator);
-        self.buffer.release();
-        heap.runtime_allocator.destroy(@as(*util.RingBuffer, @ptrCast(@alignCast(self.buffer.ptr))));
+        self.state.acquire().buffer.deinit(heap.runtime_allocator);
+        self.state.release();
+        heap.runtime_allocator.destroy(@as(*State, @ptrCast(@alignCast(self.state.ptr))));
     }
 
     pub fn getRemoteAddr(self: *Self) Error!IpAddr {
@@ -271,40 +297,42 @@ pub const Socket = struct {
     }
 
     pub fn bytesCanRead(self: *Self) ?usize {
-        const buf = self.buffer.acquire();
-        defer self.buffer.release();
-        const nbytes = buf.availableToRead();
+        const state = self.state.acquire();
+        defer self.state.release();
+        const nbytes = state.buffer.availableToRead();
 
-        if (nbytes == 0) {
-            if (!self.is_listening and !self.is_connected) {
-                return 0;
-            }
+        return switch (state.connection) {
+            // the number of connections available
+            .listening => if (nbytes == 0) null else nbytes / @sizeOf(i32),
+            .connected => if (nbytes == 0) null else nbytes,
+            .unconnected, .closed, .failed => nbytes,
+        };
+    }
 
-            return null;
+    pub fn bytesCanWrite(self: *Self) ?usize {
+        const state = self.state.acquire();
+        defer self.state.release();
+
+        if (state.connection != .listening and state.connection != .connected) {
+            return 0;
         }
 
-        // if the socket is listening, return the number of connections available
-        if (self.is_listening) {
-            return nbytes / 4;
+        const nbytes = state.buffer.availableToWrite();
+        if (nbytes == 0) {
+            return null;
         }
 
         return nbytes;
     }
 
-    pub fn bytesCanWrite(self: *Self) ?usize {
-        if (!self.is_listening and !self.is_connected) {
-            return 0;
-        }
+    fn getConnection(self: *Self) Connection {
+        defer self.state.release();
+        return self.state.acquire().connection;
+    }
 
-        const buf = self.buffer.acquire();
-        defer self.buffer.release();
-        const nbytes = buf.availableToWrite();
-
-        if (nbytes == 0) {
-            return null;
-        }
-
-        return nbytes;
+    fn setConnection(self: *Self, connection: Connection) void {
+        self.state.acquire().connection = connection;
+        self.state.release();
     }
 
     fn isNonBlocking(self: *Self) bool {
@@ -326,7 +354,13 @@ pub const ResolveError = error{
     Memory,
 };
 
-var dns_waiter: sync.Waiter = sync.Waiter.new();
+const DnsDone = struct {
+    pub fn isReady(_: *const DnsDone) bool {
+        var ip: [4]u8 = undefined;
+        defer lwip.release();
+        return lwip.acquire().lwip_dns_resolve_result(&ip) != 1;
+    }
+};
 
 pub fn ipAddrFromOctets(octets: [4]u8) IpAddr {
     var addr: u32 = 0;
@@ -386,10 +420,8 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
         lwip.release();
         return ResolveError.Failed;
     }
-    dns_waiter.setWait();
-
     lwip.release();
-    dns_waiter.wait();
+    sync.waitUntil(&DnsDone{});
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();
@@ -415,43 +447,20 @@ export fn socketPush(fd: i32, ptr: [*]u8, len: usize) i32 {
     };
 
     const buffer = ptr[0..len];
-    const sock_buf = socket.buffer.acquire();
-    defer socket.buffer.release();
-    sock_buf.write(buffer) catch return -1;
+    const state = socket.state.acquire();
+    defer socket.state.release();
+    state.buffer.write(buffer) catch return -1;
     return 0;
 }
 
-export fn notifyAccepted(pcb: *anyopaque, fd: i32) callconv(.c) ?*i32 {
-    // unset waiter
-    const s = stream.fd_table.get(fd) orelse @panic("notifyAccepted: invalid fd");
-    var socket = switch (s.*) {
-        stream.Stream.socket => &s.socket,
-        else => @panic("notifyAccepted: invalid fd"),
-    };
-    socket.waiter.waiting = false;
-
+export fn notifyAccepted(pcb: *anyopaque) callconv(.c) ?*i32 {
     // create new socket
-    var new_socket = Socket.newFromPcb(pcb, heap.runtime_allocator) catch return null;
-    new_socket.is_connected = true;
+    const new_socket = Socket.newFromPcb(pcb, heap.runtime_allocator) catch return null;
     const new_fd = stream.fd_table.set(Stream{ .socket = new_socket }) catch return null;
     var set_stream = stream.fd_table.get(new_fd) orelse @panic("notifyConnected: new_socket is not set");
     const set_socket = &set_stream.socket;
 
     return &set_socket.*.fd;
-}
-
-// This function is called when in the lwIP receive callback.
-// It notifies the socket that data is available by setting the waiter.
-export fn notifyReceived(fd: i32) callconv(.c) void {
-    const s = stream.fd_table.get(fd) orelse @panic("notifyConnected: invalid fd");
-    var socket = switch (s.*) {
-        stream.Stream.socket => &s.socket,
-        else => @panic("notifyReceived: invalid fd"),
-    };
-
-    // This function is called from the interrupt handler,
-    // so we don't need to make it atomic.
-    socket.waiter.waiting = false;
 }
 
 export fn notifyConnected(fd: i32) callconv(.c) void {
@@ -460,8 +469,7 @@ export fn notifyConnected(fd: i32) callconv(.c) void {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyConnected: invalid fd"),
     };
-    socket.is_connected = true;
-    socket.waiter.waiting = false;
+    socket.setConnection(.connected);
 }
 
 export fn notifyClosed(fd: i32) callconv(.c) void {
@@ -471,8 +479,7 @@ export fn notifyClosed(fd: i32) callconv(.c) void {
         stream.Stream.socket => &s.socket,
         else => @panic("notifyClosed: invalid fd"),
     };
-    socket.is_connected = false;
-    socket.waiter.waiting = false;
+    socket.setConnection(.closed);
 }
 
 export fn notifyError(fd: i32, err: i32) callconv(.c) void {
@@ -485,12 +492,7 @@ export fn notifyError(fd: i32, err: i32) callconv(.c) void {
         else => @panic("notifyError: invalid fd"),
     };
 
-    socket.waiter.waiting = false;
-    socket.is_connected = false;
+    socket.setConnection(.failed);
     // lwIP frees the pcb when it reports an error.
     socket.pcb = null;
-}
-
-export fn notifyDnsComplete() callconv(.c) void {
-    dns_waiter.waiting = false;
 }

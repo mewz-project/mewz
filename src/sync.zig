@@ -33,30 +33,13 @@ pub fn SpinLock(comptime T: type) type {
     };
 }
 
-pub const Waiter = struct {
-    waiting: bool,
-
-    const Self = @This();
-
-    pub fn new() Self {
-        return Self{ .waiting = false };
+// Wait until cond.isReady() returns true.
+// isReady() must look at the actual state, with the lock that protects it.
+pub fn waitUntil(cond: anytype) void {
+    while (!cond.isReady()) {
+        asm volatile ("pause");
     }
-
-    pub fn setWait(self: *volatile Self) void {
-        @atomicStore(bool, &self.waiting, true, builtin.AtomicOrder.seq_cst);
-    }
-
-    pub fn wait(self: *volatile Self) void {
-        while (true) {
-            while (self.waiting) {}
-            if (!@atomicLoad(bool, &self.waiting, builtin.AtomicOrder.seq_cst)) {
-                break;
-            }
-        }
-
-        return;
-    }
-};
+}
 
 var ncli: u32 = 0;
 
