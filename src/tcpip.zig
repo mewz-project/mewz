@@ -57,22 +57,6 @@ pub const Socket = struct {
         }
     };
 
-    const Readable = struct {
-        socket: *Self,
-
-        pub fn isReady(self: *const Readable) bool {
-            return self.socket.bytesCanRead() != null;
-        }
-    };
-
-    const ConnectDone = struct {
-        socket: *Self,
-
-        pub fn isReady(self: *const ConnectDone) bool {
-            return self.socket.getConnection() != .unconnected;
-        }
-    };
-
     // Take the lwIP lock and return the pcb, or null without the lock if there is no pcb.
     // lwIP can free the pcb in an interrupt, so do not use it after unlock().
     fn lockPcb(self: *Self) ?*lwip.LockedPcb {
@@ -150,7 +134,7 @@ pub const Socket = struct {
             if (self.isNonBlocking()) {
                 return Error.Again;
             }
-            sync.waitUntil(&Readable{ .socket = self });
+            sync.waitUntil(isReadable, .{self});
         }
     }
 
@@ -174,7 +158,7 @@ pub const Socket = struct {
             if (self.isNonBlocking()) {
                 return Stream.Error.Again;
             }
-            sync.waitUntil(&Readable{ .socket = self });
+            sync.waitUntil(isReadable, .{self});
         }
     }
 
@@ -206,7 +190,7 @@ pub const Socket = struct {
                 return Error.Failed;
             }
         }
-        sync.waitUntil(&ConnectDone{ .socket = self });
+        sync.waitUntil(isConnectDone, .{self});
 
         if (self.getConnection() == .failed) {
             return Error.Failed;
@@ -316,6 +300,14 @@ pub const Socket = struct {
         return nbytes;
     }
 
+    fn isReadable(self: *Self) bool {
+        return self.bytesCanRead() != null;
+    }
+
+    fn isConnectDone(self: *Self) bool {
+        return self.getConnection() != .unconnected;
+    }
+
     fn getConnection(self: *Self) Connection {
         defer self.state.release();
         return self.state.acquire().connection;
@@ -345,13 +337,11 @@ pub const ResolveError = error{
     Memory,
 };
 
-const DnsDone = struct {
-    pub fn isReady(_: *const DnsDone) bool {
-        var ip: [4]u8 = undefined;
-        defer lwip.release();
-        return lwip.acquire().lwip_dns_resolve_result(&ip) != 1;
-    }
-};
+fn isDnsDone() bool {
+    var ip: [4]u8 = undefined;
+    defer lwip.release();
+    return lwip.acquire().lwip_dns_resolve_result(&ip) != 1;
+}
 
 pub fn ipAddrFromOctets(octets: [4]u8) IpAddr {
     var addr: u32 = 0;
@@ -412,7 +402,7 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
         return ResolveError.Failed;
     }
     lwip.release();
-    sync.waitUntil(&DnsDone{});
+    sync.waitUntil(isDnsDone, .{});
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();

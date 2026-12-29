@@ -33,10 +33,10 @@ pub fn SpinLock(comptime T: type) type {
     };
 }
 
-// Wait until cond.isReady() returns true.
-// isReady() must look at the actual state, with the lock that protects it.
-pub fn waitUntil(cond: anytype) void {
-    while (!cond.isReady()) {
+// Wait until isReady(args...) returns true.
+// isReady must look at the actual state, with the lock that protects it.
+pub fn waitUntil(comptime isReady: anytype, args: anytype) void {
+    while (!@call(.auto, isReady, args)) {
         asm volatile ("pause");
     }
 }
