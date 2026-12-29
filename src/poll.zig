@@ -166,14 +166,13 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         nevents = collectEvents(subscriptions, events);
         if (nevents != 0) break;
 
-        const deadline_ns = pollIdleDeadlineNs(subscriptions);
         x64.cli();
         if (param.params.isNetworkEnabled()) {
             tcpip.processPending();
         }
         nevents = collectEvents(subscriptions, events);
         if (nevents == 0) {
-            idle.park(deadline_ns);
+            idle.park(pollIdleDeadlineNs(subscriptions));
         } else {
             x64.sti();
         }
