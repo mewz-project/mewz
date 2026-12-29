@@ -59,7 +59,7 @@ pub const Socket = struct {
     fn lockPcb(self: *Self) ?*lwip.LockedPcb {
         _ = lwip.acquire();
         if (self.pcb) |pcb| {
-            return pcb.assumeLocked();
+            return @ptrCast(pcb);
         }
         lwip.release();
         return null;
@@ -103,8 +103,8 @@ pub const Socket = struct {
 
         // lwIP frees the old pcb and returns a new one.
         const new_pcb = pcb.tcp_listen_with_backlog(backlog) orelse return Error.Failed;
-        self.pcb = new_pcb;
-        new_pcb.assumeLocked().lwip_accept();
+        self.pcb = @ptrCast(new_pcb);
+        new_pcb.lwip_accept();
 
         self.setStatus(.listening);
     }

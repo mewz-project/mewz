@@ -15,18 +15,13 @@ pub fn release() void {
     lock.release();
 }
 
-// It has no methods to operate on the pcb. Use Socket.lockPcb() to get a LockedPcb.
-pub const Pcb = opaque {
-    // The caller must hold the lwIP lock, and lwIP must not have freed the pcb.
-    pub fn assumeLocked(self: *Pcb) *LockedPcb {
-        return @ptrCast(self);
-    }
-};
+// Use Socket.lockPcb() to operate on the pcb.
+pub const Pcb = opaque {};
 
 pub const LockedPcb = opaque {
     pub extern fn lwip_set_fd(self: *LockedPcb, fd_ptr: *i32) void;
     pub extern fn lwip_tcp_bind(self: *LockedPcb, ipaddr: *anyopaque, port: i32) i8;
-    pub extern fn tcp_listen_with_backlog(self: *LockedPcb, backlog: u8) ?*Pcb;
+    pub extern fn tcp_listen_with_backlog(self: *LockedPcb, backlog: u8) ?*LockedPcb;
     pub extern fn lwip_accept(self: *LockedPcb) void;
     pub extern fn lwip_tcp_sndbuf(self: *LockedPcb) u16;
     pub extern fn lwip_send(self: *LockedPcb, buf: *anyopaque, len: u16) i8;
