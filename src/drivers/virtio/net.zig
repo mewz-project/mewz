@@ -122,6 +122,7 @@ const VirtioNet = struct {
                     x64.cli();
                     if (tq.last_used_idx == tq.used.idx().*) {
                         tq.avail.flags().* = 0; // enable TX completion interrupt while waiting
+                        asm volatile ("mfence");
                         if (tq.last_used_idx == tq.used.idx().*) {
                             // sti; hlt is atomic: no interrupt can slip between them.
                             asm volatile ("sti; hlt");
