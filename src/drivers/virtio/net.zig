@@ -6,6 +6,7 @@ const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
+const x64 = @import("../../x64.zig");
 
 const PACKET_MAX_LEN = 2048;
 
@@ -116,7 +117,24 @@ const VirtioNet = struct {
         while (tq.num_free_descs == 0) {
             if (tq.popUsedOne() == null) {
                 self.virtio.transport.notifyQueue(tq);
-                asm volatile ("pause");
+                // shortcut: with interrupts disabled (e.g. lwIP lock / IRQ context) we still spin, because hlt would deadlock; upgrade when TX can wait outside that context.
+                if ((x64.readeflags() & x64.EFLAGS_IF) != 0) {
+                    x64.cli();
+                    if (tq.last_used_idx == tq.used.idx().*) {
+                        tq.avail.flags().* = 0; // enable TX completion interrupt while waiting
+                        if (tq.last_used_idx == tq.used.idx().*) {
+                            // sti; hlt is atomic: no interrupt can slip between them.
+                            asm volatile ("sti; hlt");
+                        } else {
+                            x64.sti();
+                        }
+                    } else {
+                        x64.sti();
+                    }
+                    tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+                } else {
+                    asm volatile ("pause");
+                }
             }
         }
 
