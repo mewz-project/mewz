@@ -990,6 +990,10 @@ pub fn integrationTest() void {
         return;
     }
 
+    if (!testConnectRefused()) {
+        return;
+    }
+
     if (!testServerSocket()) {
         return;
     }
@@ -1584,6 +1588,43 @@ fn testClientSocket() bool {
         return false;
     }
     log.info.print("client socket test: sock_shutdown succeeded\n");
+
+    return true;
+}
+
+fn testConnectRefused() bool {
+    @setRuntimeSafety(false);
+
+    // sock_open
+    const fd = @as(*i32, @ptrFromInt(0 + linear_memory_offset));
+    fd.* = -2;
+    var res = sock_open(@enumFromInt(1), @enumFromInt(2), 0);
+    if (@intFromEnum(res) != 0) {
+        log.fatal.printf("connect refused test: sock_open failed: {d}\n", .{@intFromEnum(res)});
+        return false;
+    }
+
+    // Nothing listens on this port of the gateway, so the SYN is answered with RST.
+    var ip_iovec = @as(*IoVec, @ptrFromInt(4 + linear_memory_offset));
+    ip_iovec.buf = 8;
+    ip_iovec.buf_len = 4;
+    var ip = @as([*]u8, @ptrFromInt(8 + linear_memory_offset));
+    ip[0] = 10;
+    ip[1] = 0;
+    ip[2] = 2;
+    ip[3] = 2;
+    res = sock_connect(fd.*, 4, 81);
+    if (@intFromEnum(res) == 0) {
+        log.fatal.print("connect refused test: sock_connect succeeded unexpectedly\n");
+        return false;
+    }
+
+    res = fd_close(fd.*);
+    if (@intFromEnum(res) != 0) {
+        log.fatal.printf("connect refused test: fd_close failed: {d}\n", .{@intFromEnum(res)});
+        return false;
+    }
+    log.info.print("connect refused test: PASSED\n");
 
     return true;
 }
