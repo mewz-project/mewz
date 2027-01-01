@@ -1,3 +1,4 @@
+const net = @import("drivers/virtio/net.zig");
 const sync = @import("sync.zig");
 const IpAddr = @import("tcpip.zig").IpAddr;
 
@@ -34,7 +35,9 @@ pub const LockedPcb = opaque {
     pub extern fn lwip_get_local_port(self: *LockedPcb) u16;
     pub extern fn lwip_get_remote_port(self: *LockedPcb) u16;
 
+    // Notify the device of the packets the pcb operations have queued, such as a FIN.
     pub fn unlock(_: *LockedPcb) void {
+        net.flushPendingTx();
         release();
     }
 };
