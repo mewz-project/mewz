@@ -73,6 +73,7 @@ fn calibrateTscFromLapicTimer() u64 {
 
 fn detectTscFrequencyHz() u64 {
     if (x64.kvmTscFrequencyHz()) |hz| return hz;
+    if (x64.kvmclockTscFrequencyHz()) |hz| return hz;
     log.warn.print("KVM TSC frequency unavailable; calibrating TSC from LAPIC timer\n");
     return calibrateTscFromLapicTimer();
 }
