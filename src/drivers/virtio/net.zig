@@ -158,13 +158,6 @@ const VirtioNet = struct {
         }};
 
         tq.enqueue(desc_buf[0..1]);
-
-        if (tq.unnotified) {
-            const posted = tq.avail.idx().* -% tq.last_notified_avail_idx;
-            if (posted > tq.num_descs / 2 or posted == 0) {
-                self.virtio.transport.notifyQueue(tq);
-            }
-        }
     }
 
     fn drainUsedRx(self: *Self) void {

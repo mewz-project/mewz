@@ -117,7 +117,6 @@ pub const Virtqueue = struct {
     num_descs: u16,
     num_free_descs: u16,
     unnotified: bool = false,
-    last_notified_avail_idx: u16 = 0,
     last_checked_avail_idx: u16 = 0,
     event_idx: bool = false,
     last_used_idx: u16,
@@ -642,7 +641,6 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
 
             const avail_idx = virtq.avail.idx().*;
             virtq.unnotified = false;
-            virtq.last_notified_avail_idx = avail_idx;
             virtq.last_checked_avail_idx = avail_idx;
         }
 
@@ -790,7 +788,6 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
 
             const avail_idx = virtq.avail.idx().*;
             virtq.unnotified = false;
-            virtq.last_notified_avail_idx = avail_idx;
             virtq.last_checked_avail_idx = avail_idx;
         }
 
