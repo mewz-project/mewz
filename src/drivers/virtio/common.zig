@@ -21,8 +21,7 @@ fn vringNeedEvent(event_idx: u16, new_idx: u16, old_idx: u16) bool {
     return (new_idx -% event_idx -% 1) < (new_idx -% old_idx);
 }
 
-fn notifySuppressed(virtq: *Virtqueue, force: bool) bool {
-    if (force) return false;
+fn notifySuppressed(virtq: *Virtqueue) bool {
     asm volatile ("mfence" ::: .{ .memory = true });
     if (virtq.event_idx) {
         return !vringNeedEvent(virtq.used.avail_event().*, virtq.avail.idx().*, virtq.last_checked_avail_idx);
@@ -535,9 +534,9 @@ pub fn VirtioTransport(comptime DeviceConfigType: type) type {
             }
         }
 
-        pub fn notifyQueue(self: *Self, virtq: *Virtqueue, force: bool) void {
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
             switch (self.*) {
-                inline else => |*t| t.notifyQueue(virtq, force),
+                inline else => |*t| t.notifyQueue(virtq),
             }
         }
 
@@ -630,9 +629,9 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
             self.write(Reg.QUEUE_READY, 1);
         }
 
-        pub fn notifyQueue(self: *Self, virtq: *Virtqueue, force: bool) void {
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
             if (!virtq.unnotified) return;
-            if (notifySuppressed(virtq, force)) {
+            if (notifySuppressed(virtq)) {
                 if (virtq.event_idx) {
                     virtq.last_checked_avail_idx = virtq.avail.idx().*;
                 }
@@ -775,9 +774,9 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             self.common_config.driver_feature = @as(u32, @intCast(value >> 32));
         }
 
-        pub fn notifyQueue(self: *Self, virtq: *Virtqueue, force: bool) void {
+        pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
             if (!virtq.unnotified) return;
-            if (notifySuppressed(virtq, force)) {
+            if (notifySuppressed(virtq)) {
                 if (virtq.event_idx) {
                     virtq.last_checked_avail_idx = virtq.avail.idx().*;
                 }

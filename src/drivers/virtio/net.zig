@@ -91,7 +91,7 @@ const VirtioNet = struct {
             };
             var chain = [1]common.VirtqDescBuffer{desc_buf};
             rq.enqueue(chain[0..1]);
-            self.virtio.transport.notifyQueue(rq, false);
+            self.virtio.transport.notifyQueue(rq);
         }
 
         if (tq.event_idx) {
@@ -127,7 +127,7 @@ const VirtioNet = struct {
         const tq = self.transmitq();
         while (tq.num_free_descs == 0) {
             if (tq.popUsedOne() == null) {
-                self.virtio.transport.notifyQueue(tq, true);
+                self.virtio.transport.notifyQueue(tq);
                 asm volatile ("pause");
             } else if (tq.event_idx) {
                 tq.avail.used_event().* = tq.last_used_idx;
@@ -162,7 +162,7 @@ const VirtioNet = struct {
         if (tq.unnotified) {
             const posted = tq.avail.idx().* -% tq.last_notified_avail_idx;
             if (posted > tq.num_descs / 2 or posted == 0) {
-                self.virtio.transport.notifyQueue(tq, false);
+                self.virtio.transport.notifyQueue(tq);
             }
         }
     }
@@ -193,7 +193,7 @@ const VirtioNet = struct {
         }
 
         if (rq.unnotified) {
-            self.virtio.transport.notifyQueue(rq, false);
+            self.virtio.transport.notifyQueue(rq);
         }
     }
 };
@@ -255,5 +255,5 @@ pub fn flushPendingTx() void {
     const dev = virtio_net orelse return;
     const tq = dev.transmitq();
     if (!tq.unnotified) return;
-    dev.virtio.transport.notifyQueue(tq, false);
+    dev.virtio.transport.notifyQueue(tq);
 }

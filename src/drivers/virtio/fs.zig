@@ -81,7 +81,7 @@ const VirtioFs = struct {
 
         const rq = self.requestq();
         rq.enqueue(chain[0..2]);
-        self.virtio.transport.notifyQueue(rq, false);
+        self.virtio.transport.notifyQueue(rq);
 
         // Poll for completion by checking used ring directly
         var timeout: u32 = 0;
