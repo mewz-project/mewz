@@ -33,6 +33,9 @@ const IrqHandlerList = struct {
 
 var irq_handlers: [256]IrqHandlerList = @splat(.{});
 
+// Experiment: lets idle.park spin until the next interrupt.
+pub var irq_count: u64 = 0;
+
 pub const InterruptDescriptor = bitpack struct {
     off_15_0: u16, // low 16 bits of offset in segment
     cs: u16, // code segment selector
@@ -132,6 +135,8 @@ export fn commonInterruptHandler(trapno: u8, frame: *InterruptFrame) callconv(.c
             while (true) {}
         },
         T_IRQ0...255 => {
+            const count = @as(*volatile u64, &irq_count);
+            count.* +%= 1;
             const irq = trapno - T_IRQ0;
             const handlers = irq_handlers[irq];
             if (handlers.count > 0) {
