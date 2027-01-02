@@ -1,5 +1,6 @@
 const std = @import("std");
 const heap = @import("heap.zig");
+const idle = @import("idle.zig");
 const log = @import("log.zig");
 const stream = @import("stream.zig");
 const timer = @import("timer.zig");
@@ -155,16 +156,45 @@ pub fn poll(wasi_subscriptions: []WasiSubscription, events: []Event, nsubscripti
         }
     }
 
-    while (nevents == 0) {
-        for (subscriptions) |s| {
-            var sub = s orelse continue;
-            const event = sub.toEvent() orelse continue;
-            events[nevents] = event;
-            nevents += 1;
-        }
+    if (nevents == 0) {
+        idle.waitUntil(hasEvents, .{ subscriptions, events, &nevents }, earliestClockDeadlineNs(subscriptions));
     }
 
     return @as(i32, @intCast(nevents));
+}
+
+fn hasEvents(subscriptions: []?Subscription, events: []Event, nevents: *usize) bool {
+    nevents.* = collectEvents(subscriptions, events);
+    return nevents.* != 0;
+}
+
+fn collectEvents(subscriptions: []?Subscription, events: []Event) usize {
+    var nevents: usize = 0;
+    for (subscriptions) |s| {
+        var sub = s orelse continue;
+        const event = sub.toEvent() orelse continue;
+        events[nevents] = event;
+        nevents += 1;
+    }
+    return nevents;
+}
+
+fn earliestClockDeadlineNs(subscriptions: []?Subscription) ?u64 {
+    const now = timer.getMonotonicNanoSeconds();
+    var deadline: ?u64 = null;
+
+    for (subscriptions) |s| {
+        const sub = s orelse continue;
+        switch (sub.target) {
+            .clock => |clock| {
+                const candidate = now + clock.remainingNs();
+                deadline = if (deadline) |current| @min(current, candidate) else candidate;
+            },
+            else => {},
+        }
+    }
+
+    return deadline;
 }
 
 fn dumpSubscriptions(subscriptions: []?Subscription) void {

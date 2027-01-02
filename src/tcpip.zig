@@ -2,7 +2,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const heap = @import("heap.zig");
+const idle = @import("idle.zig");
 const log = @import("log.zig");
+const param = @import("param.zig");
 const stream = @import("stream.zig");
 const sync = @import("sync.zig");
 const lwip = @import("lwip.zig");
@@ -131,7 +133,7 @@ pub const Socket = struct {
             if (self.isNonBlocking()) {
                 return Error.Again;
             }
-            sync.waitUntil(isReadable, .{self});
+            idle.waitUntil(isReadable, .{self}, null);
         }
     }
 
@@ -155,7 +157,7 @@ pub const Socket = struct {
             if (self.isNonBlocking()) {
                 return Stream.Error.Again;
             }
-            sync.waitUntil(isReadable, .{self});
+            idle.waitUntil(isReadable, .{self}, null);
         }
     }
 
@@ -166,7 +168,6 @@ pub const Socket = struct {
         const len = @min(buffer.len, pcb.lwip_tcp_sndbuf());
 
         if (len == 0) {
-            net.flush();
             return Error.Again;
         }
 
@@ -187,7 +188,7 @@ pub const Socket = struct {
                 return Error.Failed;
             }
         }
-        sync.waitUntil(isConnectDone, .{self});
+        idle.waitUntil(isConnectDone, .{self}, null);
 
         if (self.getStatus() == .failed) {
             return Error.Failed;
@@ -323,6 +324,19 @@ pub const Socket = struct {
     }
 };
 
+// Handle received packets, expired lwIP timers and pending transmissions.
+// Called from the virtio-net IRQ handler as well as from the wait loops,
+// so that the network makes progress while the application is computing.
+pub fn processPending() void {
+    if (!param.params.isNetworkEnabled()) return;
+    sync.pushcli();
+    defer sync.popcli();
+    net.drainRx();
+    lwip.acquire().sys_check_timeouts();
+    lwip.release();
+    net.flushPendingTx();
+}
+
 fn wasiToLwipAddressType(t: wasi.AddressFamily) u8 {
     switch (t) {
         wasi.AddressFamily.INET4 => return 0,
@@ -402,7 +416,7 @@ pub fn resolveHostname(hostname: []const u8) ResolveError![4]u8 {
         return ResolveError.Failed;
     }
     lwip.release();
-    sync.waitUntil(isDnsDone, .{});
+    idle.waitUntil(isDnsDone, .{}, null);
 
     const result = lwip.acquire().lwip_dns_resolve_result(&ip);
     lwip.release();

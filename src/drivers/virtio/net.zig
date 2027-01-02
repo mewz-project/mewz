@@ -1,11 +1,10 @@
 const common = @import("common.zig");
-const heap = @import("../../heap.zig");
 const interrupt = @import("../../interrupt.zig");
 const log = @import("../../log.zig");
-const lwip = @import("../../lwip.zig");
 const mem = @import("../../mem.zig");
 const mmio = @import("mmio.zig");
 const pci = @import("../../pci.zig");
+const tcpip = @import("../../tcpip.zig");
 
 const PACKET_MAX_LEN = 2048;
 
@@ -77,8 +76,10 @@ const VirtioNet = struct {
             .rx_ring = undefined,
         };
 
-        const tx_ring_len = @as(usize, @intCast(self.transmitq().num_descs));
-        const rx_ring_len = @as(usize, @intCast(self.receiveq().num_descs));
+        const tq = self.transmitq();
+        const rq = self.receiveq();
+        const tx_ring_len = @as(usize, @intCast(tq.num_descs));
+        const rx_ring_len = @as(usize, @intCast(rq.num_descs));
         self.tx_ring = mem.boottime_allocator.?.alloc(u8, tx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net tx ring alloc failed");
         self.rx_ring = mem.boottime_allocator.?.alloc(u8, rx_ring_len * PACKET_MAX_LEN) catch @panic("virtio net rx ring alloc failed");
 
@@ -89,11 +90,11 @@ const VirtioNet = struct {
                 .type = common.VirtqDescBufferType.WritableFromDevice,
             };
             var chain = [1]common.VirtqDescBuffer{desc_buf};
-            self.receiveq().enqueue(chain[0..1]);
-            self.virtio.transport.notifyQueue(self.receiveq());
+            rq.enqueue(chain[0..1]);
+            self.virtio.transport.notifyQueue(rq);
         }
 
-        self.transmitq().avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
+        tq.avail.flags().* = common.VIRTQ_AVAIL_F_NO_INTERRUPT;
 
         return self;
     }
@@ -143,39 +144,29 @@ const VirtioNet = struct {
             .type = common.VirtqDescBufferType.ReadonlyFromDevice,
         }};
 
-        self.transmitq().enqueue(desc_buf[0..1]);
-
-        if (self.transmitq().not_notified_num_descs > self.transmitq().num_descs / 2) {
-            self.virtio.transport.notifyQueue(self.transmitq());
-        }
+        tq.enqueue(desc_buf[0..1]);
     }
 
-    pub fn receive(self: *Self) void {
-        const isr = self.virtio.transport.ackInterrupt() orelse return;
-        if (isr.isQueue()) {
-            lwip.acquire().sys_check_timeouts();
-            lwip.release();
+    fn drainUsedRx(self: *Self) void {
+        const rq = self.receiveq();
+        while (rq.last_used_idx != rq.used.idx().*) {
+            // Each packet is contained in a single descriptor,
+            // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
+            const used_elem = rq.popUsedOne() orelse continue;
+            const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
+            const packet_buf = buf[@sizeOf(Header)..];
 
-            const rq = self.receiveq();
-            while (rq.last_used_idx != rq.used.idx().*) {
-                // Each packet is contained in a single descriptor,
-                // because VIRTIO_NET_F_MRG_RXBUF is not negotiated.
-                const used_elem = rq.popUsedOne() orelse continue;
-                const buf = @as([*]u8, @ptrFromInt(rq.desc[used_elem.id].addr))[0..used_elem.len];
-                const packet_buf = buf[@sizeOf(Header)..];
+            rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
 
-                rx_recv(@as(*u8, @ptrCast(packet_buf.ptr)), @as(u16, @intCast(packet_buf.len)));
+            rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
+                .addr = rq.desc[used_elem.id].addr,
+                .len = PACKET_MAX_LEN,
+                .type = common.VirtqDescBufferType.WritableFromDevice,
+            }})[0..1]);
+        }
 
-                rq.enqueue(([1]common.VirtqDescBuffer{common.VirtqDescBuffer{
-                    .addr = rq.desc[used_elem.id].addr,
-                    .len = PACKET_MAX_LEN,
-                    .type = common.VirtqDescBufferType.WritableFromDevice,
-                }})[0..1]);
-            }
-
-            if (rq.not_notified_num_descs > rq.num_descs / 2) {
-                self.virtio.transport.notifyQueue(self.receiveq());
-            }
+        if (rq.not_notified_num_descs > rq.num_descs / 2) {
+            self.virtio.transport.notifyQueue(rq);
         }
     }
 };
@@ -223,10 +214,16 @@ pub fn init() void {
 fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
     log.debug.print("interrupt\n");
-    virtio_net.?.receive();
+    _ = virtio_net.?.virtio.transport.ackInterrupt();
+    tcpip.processPending();
 }
 
-pub fn flush() void {
+pub fn drainRx() void {
+    const dev = virtio_net orelse return;
+    dev.drainUsedRx();
+}
+
+pub fn flushPendingTx() void {
     const dev = virtio_net orelse return;
     dev.virtio.transport.notifyQueue(dev.transmitq());
 }

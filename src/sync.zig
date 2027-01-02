@@ -33,12 +33,6 @@ pub fn SpinLock(comptime T: type) type {
     };
 }
 
-pub fn waitUntil(comptime isReady: anytype, args: anytype) void {
-    while (!@call(.auto, isReady, args)) {
-        asm volatile ("pause");
-    }
-}
-
 var ncli: u32 = 0;
 
 pub fn pushcli() void {
@@ -57,5 +51,11 @@ pub fn popcli() void {
 
     if (ncli == 0 and interrupt_enabled) {
         x64.sti();
+    }
+}
+
+pub fn assertNoLocksHeld() void {
+    if (ncli != 0) {
+        @panic("sleeping with a lock held");
     }
 }

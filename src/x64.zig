@@ -123,6 +123,10 @@ pub fn sti() void {
     asm volatile ("sti");
 }
 
+pub fn stiHlt() void {
+    asm volatile ("sti; hlt" ::: .{ .memory = true });
+}
+
 pub fn xchg(addr: *u32, newval: u32) u32 {
     return asm volatile ("lock; xchgl (%[addr]), %[newval]"
         : [result] "={eax}" (-> u32),

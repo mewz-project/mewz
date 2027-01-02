@@ -3,13 +3,13 @@ const lapic = @import("lapic.zig");
 const log = @import("log.zig");
 const param = @import("param.zig");
 const x64 = @import("x64.zig");
-const net = @import("drivers/virtio/net.zig");
 
 var boot_tsc: u64 = 0;
 var boot_epoch_ns: u64 = 0;
 var tsc_freq_hz: u64 = 0;
 
 pub const IRQ_TIMER = 0;
+const lwip_sleeptime_infinite: u32 = 0xFFFF_FFFF;
 
 const cmos_index_port: u16 = 0x70;
 const cmos_data_port: u16 = 0x71;
@@ -37,21 +37,28 @@ pub const Timer = struct {
     }
 
     pub fn isFinished(self: *const Self) bool {
+        return self.remainingNs() == 0;
+    }
+
+    pub fn remainingNs(self: *const Self) u64 {
         const now = switch (self.clock_id) {
             0 => getRealtimeNanoSeconds(),
             1 => getMonotonicNanoSeconds(),
             else => getMonotonicNanoSeconds(),
         };
-        return now >= self.ns;
+        if (now >= self.ns) return 0;
+        return self.ns - now;
     }
 };
 
 pub fn handleIrq(frame: *interrupt.InterruptFrame) void {
     _ = frame;
-    net.flush();
 }
 
 fn calibrateTscFromLapicTimer() u64 {
+    lapic.startMaskedPeriodicTimer(1_000_000);
+    defer lapic.stopTimer();
+
     var last = lapic.lapic[LAPIC_TCCR];
     while (true) {
         const cur = lapic.lapic[LAPIC_TCCR];
@@ -75,6 +82,16 @@ fn detectTscFrequencyHz() u64 {
     if (x64.kvmTscFrequencyHz()) |hz| return hz;
     log.warn.print("KVM TSC frequency unavailable; calibrating TSC from LAPIC timer\n");
     return calibrateTscFromLapicTimer();
+}
+
+// The LAPIC timers of KVM and QEMU run at 1 GHz by default, so one count is one nanosecond.
+pub fn nsToLapicCounts(ns: u64) u32 {
+    return @intCast(@min(@max(ns, 1), 0xFFFF_FFFF));
+}
+
+pub fn sleeptimeNsFromLwipMs(ms: u32) ?u64 {
+    if (ms == lwip_sleeptime_infinite) return null;
+    return @as(u64, ms) * 1_000_000;
 }
 
 pub fn init() void {
