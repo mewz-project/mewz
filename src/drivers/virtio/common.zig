@@ -12,7 +12,22 @@ const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
 const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
 const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 
+pub const VIRTIO_F_RING_EVENT_IDX: u64 = 1 << 29;
+pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 pub const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
+pub const VIRTQ_USED_F_NO_NOTIFY: u16 = 1;
+
+fn vringNeedEvent(event_idx: u16, new_idx: u16, old_idx: u16) bool {
+    return (new_idx -% event_idx -% 1) < (new_idx -% old_idx);
+}
+
+fn notifySuppressed(virtq: *Virtqueue) bool {
+    asm volatile ("mfence" ::: .{ .memory = true });
+    if (virtq.event_idx) {
+        return !vringNeedEvent(virtq.used.avail_event().*, virtq.avail.idx().*, virtq.last_checked_avail_idx);
+    }
+    return (virtq.used.flags().* & VIRTQ_USED_F_NO_NOTIFY) != 0;
+}
 
 const Error = std.mem.Allocator.Error;
 const SetupError = Error || error{QueueUnavailable};
@@ -39,7 +54,7 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
 
         const Self = @This();
 
-        pub fn new(virtio_transport: Transport, features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
+        pub fn new(virtio_transport: Transport, required_features: u64, optional_features: u64, queue_num: u32, allocator: Allocator) SetupError!Self {
             var transport = virtio_transport;
 
             transport.setStatus(DeviceStatus.RESET.toInt());
@@ -50,15 +65,18 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
             transport.setStatus(transport.status() | DeviceStatus.DRIVER.toInt());
 
             const device_features = transport.deviceFeatures();
-            if ((device_features & features) != features) {
+            if ((device_features & required_features) != required_features) {
                 @panic("virtio device does not support required features");
             }
-            transport.setDriverFeatures(features);
+            const accepted_features = required_features | (device_features & optional_features);
+            transport.setDriverFeatures(accepted_features);
 
             transport.setStatus(transport.status() | DeviceStatus.FEATURES_OK.toInt());
             if ((transport.status() & DeviceStatus.FEATURES_OK.toInt()) == 0) {
                 @panic("virtio device failed to set FEATURES_OK");
             }
+
+            const use_event_idx = (accepted_features & VIRTIO_F_RING_EVENT_IDX) != 0;
 
             const virtqueues = try allocator.alloc(Virtqueue, queue_num);
             for (0..queue_num) |i| {
@@ -67,7 +85,7 @@ pub fn Virtio(comptime DeviceConfigType: type) type {
                 if (queue_size == 0) {
                     return error.QueueUnavailable;
                 }
-                const virtqueue = try Virtqueue.new(queue_index, queue_size, allocator);
+                const virtqueue = try Virtqueue.new(queue_index, queue_size, use_event_idx, allocator);
                 transport.setupQueue(
                     queue_index,
                     queue_size,
@@ -98,13 +116,15 @@ pub const Virtqueue = struct {
     index: u16,
     num_descs: u16,
     num_free_descs: u16,
-    not_notified_num_descs: u16 = 0,
+    unnotified: bool = false,
+    last_checked_avail_idx: u16 = 0,
+    event_idx: bool = false,
     last_used_idx: u16,
     free_desc_head_idx: u16,
 
     const Self = @This();
 
-    fn new(index: u16, queue_size: u16, allocator: Allocator) Error!Self {
+    fn new(index: u16, queue_size: u16, event_idx: bool, allocator: Allocator) Error!Self {
         const desc_slice = try allocator.alignedAlloc(VirtqDesc, std.mem.Alignment.fromByteUnits(16), queue_size * @sizeOf(VirtqDesc));
         @memset(desc_slice, VirtqDesc{ .addr = 0, .len = 0, .flags = 0, .next = 0 });
         const desc = @as([*]volatile VirtqDesc, @ptrCast(desc_slice));
@@ -122,6 +142,7 @@ pub const Virtqueue = struct {
             .index = index,
             .num_descs = queue_size,
             .num_free_descs = queue_size,
+            .event_idx = event_idx,
             .last_used_idx = 0,
             .free_desc_head_idx = 0,
         };
@@ -169,7 +190,7 @@ pub const Virtqueue = struct {
         }
 
         self.num_free_descs -= @as(u16, @intCast(chain.len));
-        self.not_notified_num_descs += @as(u16, @intCast(chain.len));
+        self.unnotified = true;
 
         const avail_idx = (self.avail.idx().* % self.num_descs);
         self.avail.ring()[avail_idx] = head_idx;
@@ -608,13 +629,19 @@ pub fn VirtioMmioTransport(comptime DeviceConfigType: type) type {
         }
 
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
-            if (virtq.not_notified_num_descs == 0) {
+            if (!virtq.unnotified) return;
+            if (notifySuppressed(virtq)) {
+                if (virtq.event_idx) {
+                    virtq.last_checked_avail_idx = virtq.avail.idx().*;
+                }
                 return;
             }
 
             self.write(Reg.QUEUE_NOTIFY, virtq.index);
 
-            virtq.not_notified_num_descs = 0;
+            const avail_idx = virtq.avail.idx().*;
+            virtq.unnotified = false;
+            virtq.last_checked_avail_idx = avail_idx;
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
@@ -746,7 +773,11 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
         }
 
         pub fn notifyQueue(self: *Self, virtq: *Virtqueue) void {
-            if (virtq.not_notified_num_descs == 0) {
+            if (!virtq.unnotified) return;
+            if (notifySuppressed(virtq)) {
+                if (virtq.event_idx) {
+                    virtq.last_checked_avail_idx = virtq.avail.idx().*;
+                }
                 return;
             }
 
@@ -755,7 +786,9 @@ pub fn VirtioPciTransport(comptime DeviceConfigType: type) type {
             const addr = self.notify + @as(usize, @intCast(offset));
             @as(*volatile u16, @ptrFromInt(addr)).* = virtq.index;
 
-            virtq.not_notified_num_descs = 0;
+            const avail_idx = virtq.avail.idx().*;
+            virtq.unnotified = false;
+            virtq.last_checked_avail_idx = avail_idx;
         }
 
         pub fn ackInterrupt(self: *Self) ?IsrStatus {
