@@ -145,10 +145,6 @@ const VirtioNet = struct {
         }};
 
         tq.enqueue(desc_buf[0..1]);
-
-        if (tq.not_notified_num_descs > tq.num_descs / 2) {
-            self.virtio.transport.notifyQueue(tq);
-        }
     }
 
     fn drainUsedRx(self: *Self) void {
