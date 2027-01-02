@@ -53,3 +53,9 @@ pub fn popcli() void {
         x64.sti();
     }
 }
+
+pub fn assertNoLocksHeld() void {
+    if (ncli != 0) {
+        @panic("sleeping with a lock held");
+    }
+}

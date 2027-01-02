@@ -168,7 +168,6 @@ pub const Socket = struct {
         const len = @min(buffer.len, pcb.lwip_tcp_sndbuf());
 
         if (len == 0) {
-            net.flushPendingTx();
             return Error.Again;
         }
 
@@ -177,7 +176,6 @@ pub const Socket = struct {
             log.warn.printf("lwip_send failed: {d}\n", .{err});
             return Error.Failed;
         }
-        net.flushPendingTx();
 
         return len;
     }
