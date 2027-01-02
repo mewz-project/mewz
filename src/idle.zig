@@ -1,3 +1,4 @@
+const interrupt = @import("interrupt.zig");
 const param = @import("param.zig");
 const lwip = @import("lwip.zig");
 const tcpip = @import("tcpip.zig");
@@ -17,7 +18,11 @@ fn park(deadline_ns: ?u64) void {
         }
         lapic.startOneShot(timer.IRQ_TIMER, timer.nsToLapicCounts(deadline - now));
     }
-    x64.stiHlt();
+    // Experiment: wait for the next interrupt like hlt, but without giving up the CPU.
+    const irq_count = @as(*volatile u64, &interrupt.irq_count);
+    const seen = irq_count.*;
+    x64.sti();
+    while (irq_count.* == seen) asm volatile ("pause");
     lapic.stopTimer();
 }
 
